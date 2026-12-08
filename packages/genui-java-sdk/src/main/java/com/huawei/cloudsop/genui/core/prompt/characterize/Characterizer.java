@@ -9,14 +9,9 @@ import com.huawei.cloudsop.genui.core.Json;
 import java.util.Map;
 
 /**
- * Entry point for the characterization gate: decides whether a host-data map is small enough to
- * leave untouched, or large enough to warrant {@link ShapeWalker} reduction.
- *
- * <p>This task intentionally stops at producing a {@link Characterized} result. Wiring this into
- * {@code PromptAssembler} / {@code DataModelSpec} (rendering the inferred {@link ShapeNode} to a
- * TypeScript sidecar and reassembling the prompt) is a later task; see the class-level note in the
- * task brief for the intended split. Callers that already have a {@code DataModelSpec.raw()} map
- * should pass it directly to {@link #characterize(Map, CharacterizationConfig)}.
+ * Entry point for the characterization and value-range insights pipeline: decides whether a
+ * host-data map warrants {@link ShapeWalker} downsampling and/or full-dataset value-range
+ * extraction.
  *
  * @since 2026
  */
@@ -24,29 +19,38 @@ public final class Characterizer {
     private Characterizer() {}
 
     /**
-     * Runs the characterization gate over a raw host-data map.
+     * Runs the characterization gate and full-dataset value-range extraction over a raw host-data
+     * map.
      *
      * <ol>
      *   <li>{@code raw == null || raw.isEmpty()} → pass-through: {@code sample = raw}, {@code shape
-     *       = null} (nothing to characterize).
-     *   <li>{@code !cfg.enabled() || Json.stringify(raw).length() <= cfg.triggerBytes()} →
-     *       pass-through: {@code sample = raw}, {@code shape = null} (small data ⇒ zero behavior
-     *       change).
-     *   <li>Otherwise, delegates to {@link ShapeWalker#walk(Object, CharacterizationConfig, int)}
-     *       at depth 0.
+     *       = null}, {@code ranges = []}.
+     *   <li>When {@code cfg.enabled() && Json.stringify(raw).length() > cfg.triggerBytes()}, runs a
+     *       single {@link ShapeWalker} pass producing downsampled {@code sample}, {@link
+     *       ShapeNode}, and (when {@code cfg.insightsEnabled()}) full-dataset {@link
+     *       DataValueRange} entries (omitting duplicate enum entries already listed in the TS
+     *       sidecar).
+     *   <li>Otherwise, leaves {@code sample = raw} and {@code shape = null} unchanged; when {@code
+     *       cfg.insightsEnabled()} is {@code true}, performs a lightweight non-truncating traversal
+     *       to extract full-dataset {@link DataValueRange} entries (including enums).
      * </ol>
      *
      * @param raw the raw data-model map to inspect; {@code null} or empty passes through unchanged
-     * @param cfg the gate and sampling configuration; must not be {@code null}
-     * @return the sample/shape pair, with a {@code null} shape when the gate passed through
+     * @param cfg the gate, sampling, and insights configuration; must not be {@code null}
+     * @return the sample/shape/ranges bundle
      */
     public static Characterized characterize(Map<String, Object> raw, CharacterizationConfig cfg) {
         if (raw == null || raw.isEmpty()) {
             return new Characterized(raw, null);
         }
-        if (!cfg.enabled() || Json.stringify(raw).length() <= cfg.triggerBytes()) {
-            return new Characterized(raw, null);
+        boolean shouldCharacterize =
+                cfg.enabled() && Json.stringify(raw).length() > cfg.triggerBytes();
+        if (shouldCharacterize) {
+            return ShapeWalker.walkWithOptions(raw, cfg, true, cfg.insightsEnabled(), false);
         }
-        return ShapeWalker.walk(raw, cfg, 0);
+        if (cfg.insightsEnabled()) {
+            return ShapeWalker.walkWithOptions(raw, cfg, false, true, true);
+        }
+        return new Characterized(raw, null);
     }
 }

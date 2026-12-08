@@ -21,8 +21,10 @@ import com.huawei.cloudsop.genui.core.prompt.PromptAssembler;
 import com.huawei.cloudsop.genui.core.prompt.characterize.CharacterizationConfig;
 import com.huawei.cloudsop.genui.core.prompt.characterize.Characterized;
 import com.huawei.cloudsop.genui.core.prompt.characterize.Characterizer;
+import com.huawei.cloudsop.genui.core.prompt.characterize.DataInsightsRenderer;
 import com.huawei.cloudsop.genui.core.prompt.characterize.TsTypeRenderer;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -45,12 +47,14 @@ import java.util.Set;
 public final class GenerationSdk {
     private final GenerationContract baseContract;
     private final CharacterizationConfig characterization;
+    private final Clock clock;
     private final Map<String, GenUIExtension> generations = new LinkedHashMap<>();
 
     private GenerationSdk(
             GenerationContract baseContract,
             GenUIBaseSupplement baseSupplement,
-            CharacterizationConfig characterization) {
+            CharacterizationConfig characterization,
+            Clock clock) {
         if (baseContract == null) {
             throw new GenerationSdkException("baseContract is required");
         }
@@ -99,6 +103,7 @@ public final class GenerationSdk {
         this.baseContract = baseContract;
         this.characterization =
                 characterization == null ? CharacterizationConfig.defaults() : characterization;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
     /**
@@ -361,13 +366,18 @@ public final class GenerationSdk {
             return null;
         }
         Characterized c = Characterizer.characterize(in.raw(), characterization);
-        if (c.shape() == null) {
+        String shapeSidecar =
+                c.shape() == null
+                        ? null
+                        : TsTypeRenderer.render(c.shape(), characterization.sampleRows());
+        String insightsSidecar =
+                DataInsightsRenderer.render(c.ranges(), clock, shapeSidecar != null);
+        if (shapeSidecar == null && insightsSidecar == null) {
             return in;
-        } // gate passed through — unchanged, no sidecar (parity preserved)
+        }
         @SuppressWarnings("unchecked")
         Map<String, Object> sample = (Map<String, Object>) c.sample();
-        String sidecar = TsTypeRenderer.render(c.shape(), characterization.sampleRows());
-        return new DataModelSpec(in.description(), sample, sidecar);
+        return new DataModelSpec(in.description(), sample, shapeSidecar, insightsSidecar);
     }
 
     private static void validateComponentGroups(
@@ -449,6 +459,7 @@ public final class GenerationSdk {
         private GenerationContract baseContract;
         private GenUIBaseSupplement baseSupplement;
         private CharacterizationConfig characterization;
+        private Clock clock;
 
         private Builder() {}
 
@@ -489,6 +500,18 @@ public final class GenerationSdk {
         }
 
         /**
+         * Sets the reference clock used to format the UTC reference date in data-insights prompts;
+         * defaults to {@link Clock#systemUTC()} when unset.
+         *
+         * @param clock reference clock, or {@code null} for system UTC
+         * @return this builder
+         */
+        public Builder clock(Clock clock) {
+            this.clock = clock;
+            return this;
+        }
+
+        /**
          * Builds an SDK, loading the default contract when no base contract was set.
          *
          * @return a new SDK instance
@@ -498,9 +521,8 @@ public final class GenerationSdk {
             return new GenerationSdk(
                     baseContract == null ? GenerationContractLoader.loadDefault() : baseContract,
                     baseSupplement,
-                    characterization == null
-                            ? CharacterizationConfig.defaults()
-                            : characterization);
+                    characterization == null ? CharacterizationConfig.defaults() : characterization,
+                    clock == null ? Clock.systemUTC() : clock);
         }
     }
 }

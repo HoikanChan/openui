@@ -430,6 +430,10 @@ public final class PromptAssembler {
             lines.add(dataModel.shapeSidecar());
             lines.add("```");
         }
+        if (dataModel.insightsSidecar() != null && !dataModel.insightsSidecar().isEmpty()) {
+            lines.add("");
+            lines.add(dataModel.insightsSidecar());
+        }
         lines.add("");
         lines.add("Use `data.<field>` to read host data.");
         lines.add("Use `Each(...)` to iterate arrays.");

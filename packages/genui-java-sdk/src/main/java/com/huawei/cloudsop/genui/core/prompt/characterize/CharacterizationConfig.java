@@ -19,6 +19,11 @@ package com.huawei.cloudsop.genui.core.prompt.characterize;
  * @param enumMaxRatio maximum distinct-to-total ratio that still qualifies a string column as an
  *     enum
  * @param deepScanLimit maximum number of nested object/array values deep-scanned per table column
+ * @param insightsEnabled whether full-dataset value-range insights are extracted and rendered
+ *     (independent of {@code enabled} and {@code triggerBytes})
+ * @param insightsMaxEnumValues maximum distinct string values displayed for one enum column in the
+ *     insights block
+ * @param insightsMaxEntries maximum total range entries emitted per data model
  * @since 2026
  */
 public record CharacterizationConfig(
@@ -28,7 +33,10 @@ public record CharacterizationConfig(
         int maxStringLen,
         int enumMaxDistinct,
         double enumMaxRatio,
-        int deepScanLimit) {
+        int deepScanLimit,
+        boolean insightsEnabled,
+        int insightsMaxEnumValues,
+        int insightsMaxEntries) {
 
     private static final boolean DEFAULT_ENABLED = true;
     private static final int DEFAULT_TRIGGER_BYTES = 2048;
@@ -37,6 +45,41 @@ public record CharacterizationConfig(
     private static final int DEFAULT_ENUM_MAX_DISTINCT = 50;
     private static final double DEFAULT_ENUM_MAX_RATIO = 0.5;
     private static final int DEFAULT_DEEP_SCAN_LIMIT = 10000;
+    private static final boolean DEFAULT_INSIGHTS_ENABLED = true;
+    private static final int DEFAULT_INSIGHTS_MAX_ENUM_VALUES = 12;
+    private static final int DEFAULT_INSIGHTS_MAX_ENTRIES = 20;
+
+    /**
+     * Backward-compatible 7-argument constructor defaulting insights settings.
+     *
+     * @param enabled whether the characterization gate runs
+     * @param triggerBytes compact JSON trigger size in characters
+     * @param sampleRows maximum leading array elements kept in samples
+     * @param maxStringLen maximum characters retained per string
+     * @param enumMaxDistinct distinct-value cap for enum inference
+     * @param enumMaxRatio distinct-to-total ratio cap for enum inference
+     * @param deepScanLimit per-column deep-scan limit
+     */
+    public CharacterizationConfig(
+            boolean enabled,
+            int triggerBytes,
+            int sampleRows,
+            int maxStringLen,
+            int enumMaxDistinct,
+            double enumMaxRatio,
+            int deepScanLimit) {
+        this(
+                enabled,
+                triggerBytes,
+                sampleRows,
+                maxStringLen,
+                enumMaxDistinct,
+                enumMaxRatio,
+                deepScanLimit,
+                DEFAULT_INSIGHTS_ENABLED,
+                DEFAULT_INSIGHTS_MAX_ENUM_VALUES,
+                DEFAULT_INSIGHTS_MAX_ENTRIES);
+    }
 
     /**
      * Returns the out-of-the-box configuration using every field's default value.
@@ -69,6 +112,9 @@ public record CharacterizationConfig(
         private int enumMaxDistinct = DEFAULT_ENUM_MAX_DISTINCT;
         private double enumMaxRatio = DEFAULT_ENUM_MAX_RATIO;
         private int deepScanLimit = DEFAULT_DEEP_SCAN_LIMIT;
+        private boolean insightsEnabled = DEFAULT_INSIGHTS_ENABLED;
+        private int insightsMaxEnumValues = DEFAULT_INSIGHTS_MAX_ENUM_VALUES;
+        private int insightsMaxEntries = DEFAULT_INSIGHTS_MAX_ENTRIES;
 
         private Builder() {}
 
@@ -150,6 +196,39 @@ public record CharacterizationConfig(
         }
 
         /**
+         * Sets whether full-dataset value-range insights are extracted and rendered.
+         *
+         * @param insightsEnabled {@code true} to extract and render data value ranges
+         * @return this builder
+         */
+        public Builder insightsEnabled(boolean insightsEnabled) {
+            this.insightsEnabled = insightsEnabled;
+            return this;
+        }
+
+        /**
+         * Sets the maximum distinct values displayed for an enum column in the insights block.
+         *
+         * @param insightsMaxEnumValues distinct-value ceiling for insights enums
+         * @return this builder
+         */
+        public Builder insightsMaxEnumValues(int insightsMaxEnumValues) {
+            this.insightsMaxEnumValues = insightsMaxEnumValues;
+            return this;
+        }
+
+        /**
+         * Sets the maximum number of value-range entries emitted per data model.
+         *
+         * @param insightsMaxEntries entry cap for the insights block
+         * @return this builder
+         */
+        public Builder insightsMaxEntries(int insightsMaxEntries) {
+            this.insightsMaxEntries = insightsMaxEntries;
+            return this;
+        }
+
+        /**
          * Builds an immutable configuration from the current builder values.
          *
          * @return the configuration snapshot
@@ -162,7 +241,10 @@ public record CharacterizationConfig(
                     maxStringLen,
                     enumMaxDistinct,
                     enumMaxRatio,
-                    deepScanLimit);
+                    deepScanLimit,
+                    insightsEnabled,
+                    insightsMaxEnumValues,
+                    insightsMaxEntries);
         }
     }
 }
