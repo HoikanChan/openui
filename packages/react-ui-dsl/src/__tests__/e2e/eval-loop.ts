@@ -25,8 +25,7 @@ import {
 import { computeDelta, pickVerificationOutcome } from "./eval/delta-verifier";
 import { appendIteration, formatHistorySummary, readEvalHistory } from "./eval/eval-history";
 import { aggregateFailingPatterns, computeOverallScore } from "./eval/failing-patterns";
-import { judgeFixturesIncremental, makeFailedFixtureScore } from "./eval/judge";
-import { clearJudgeCache } from "./eval/judge-cache";
+import { clearJudgeCache, judgeFixturesIncremental, makeFailedFixtureScore } from "./eval/judge/index.ts";
 import { pushVisualJudgeFeedback } from "./eval/langsmith-feedback";
 import { regenFixtures } from "./eval/regen";
 import {
@@ -48,7 +47,11 @@ import {
   readRunManifest,
   updateRunState,
 } from "./eval/run-manifest";
-import { captureFixtureScreenshots } from "./eval/screenshot";
+import {
+  captureFixtureScreenshots,
+  type ProbeSnapshot,
+  type ScreenshotResult,
+} from "./eval/screenshot";
 import { writeTaskBundle } from "./eval/task-bundle-writer";
 import type { JudgeScore, PhaseProgress } from "./eval/types";
 import { buildVerificationSummary, printVerificationSummary } from "./eval/verification-summary";
@@ -308,16 +311,42 @@ async function runRenderPhase(ctx: PhaseContext, fixtureFilter?: string): Promis
   return reportData;
 }
 
+function getProbesPath(reportDir: string): string {
+  return resolve(reportDir, "probes.json");
+}
+
+function readSavedProbes(reportDir: string): Record<string, ProbeSnapshot> {
+  const path = getProbesPath(reportDir);
+  if (!existsSync(path)) return {};
+  try {
+    return JSON.parse(readFileSync(path, "utf-8")) as Record<string, ProbeSnapshot>;
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedProbes(reportDir: string, results: ScreenshotResult[]): void {
+  const map: Record<string, ProbeSnapshot> = {};
+  for (const r of results) {
+    if (r.probe) map[r.fixtureId] = r.probe;
+  }
+  if (Object.keys(map).length > 0) {
+    writeFileSync(getProbesPath(reportDir), JSON.stringify(map, null, 2), "utf-8");
+  }
+}
+
 async function runScreenshotPhase(
   ctx: PhaseContext,
-): Promise<{ results: { fixtureId: string; screenshotPath: string | null }[]; degraded: boolean }> {
+): Promise<{ results: ScreenshotResult[]; degraded: boolean }> {
   const screenshotsDir = resolve(getTaskBundlePath(ctx.runId), "screenshots");
+  const savedProbes = readSavedProbes(ctx.reportDir);
   const hasScreenshots = ctx.fixtureIds.every((id) =>
     existsSync(resolve(screenshotsDir, `${id}.png`)),
   );
+  const hasProbes = ctx.fixtureIds.every((id) => Boolean(savedProbes[id]));
 
-  if (hasScreenshots) {
-    console.log(`[screenshot] Screenshots already exist, skipping.`);
+  if (hasScreenshots && hasProbes) {
+    console.log(`[screenshot] Screenshots and probes already exist, skipping.`);
     if (!isPhaseComplete(ctx.runId, "screenshot")) {
       markPhaseDone(ctx.runId, "screenshot");
     }
@@ -325,6 +354,7 @@ async function runScreenshotPhase(
       results: ctx.fixtureIds.map((id) => ({
         fixtureId: id,
         screenshotPath: resolve(screenshotsDir, `${id}.png`),
+        probe: savedProbes[id] ?? null,
       })),
       degraded: false,
     };
@@ -334,12 +364,13 @@ async function runScreenshotPhase(
   await buildReportApp(ctx.reportDir);
   const server = await startReportServer(ctx.reportDir);
   try {
-    console.log(`[screenshot] Taking ${ctx.fixtureIds.length} screenshots.`);
+    console.log(`[screenshot] Probing & capturing ${ctx.fixtureIds.length} fixtures.`);
     const { results, degraded } = await captureFixtureScreenshots(
       { reportUrl: `${server.origin}/index.html`, screenshotsDir, fixtureIds: ctx.fixtureIds },
       (done, total) => process.stdout.write(`\r  ${done}/${total}`),
     );
     console.log();
+    writeSavedProbes(ctx.reportDir, results);
     markPhaseDone(ctx.runId, "screenshot");
     return { results, degraded };
   } finally {
@@ -350,7 +381,7 @@ async function runScreenshotPhase(
 async function runJudgePhase(
   ctx: PhaseContext,
   reportData: E2EReportData,
-  screenshotResults: { fixtureId: string; screenshotPath: string | null }[],
+  screenshotResults: ScreenshotResult[],
   degraded: boolean,
 ): Promise<E2EReportData> {
   const { canonicalPromptPath, canonicalPromptHash } = readRunManifest(ctx.runId);
@@ -375,6 +406,7 @@ async function runJudgePhase(
     dsl: string;
     dataModel: Record<string, unknown>;
     screenshotPath: string | null;
+    probe?: ProbeSnapshot | null;
     evalHints?: string[];
   }[] = [];
   const failedScores: JudgeScore[] = [];
@@ -392,6 +424,7 @@ async function runJudgePhase(
       dsl,
       dataModel: entry.dataModel,
       screenshotPath: r.screenshotPath,
+      probe: r.probe ?? null,
       evalHints: entry.evalHints,
     });
   }
@@ -721,6 +754,7 @@ async function cmdVerify(argv: string[]): Promise<void> {
     dsl: string;
     dataModel: Record<string, unknown>;
     screenshotPath: string | null;
+    probe?: ProbeSnapshot | null;
   }[] = [];
   const verifyFailedScores: JudgeScore[] = [];
   for (const r of results) {
@@ -738,6 +772,7 @@ async function cmdVerify(argv: string[]): Promise<void> {
       dsl,
       dataModel: entry.dataModel,
       screenshotPath: r.screenshotPath,
+      probe: r.probe ?? null,
     });
   }
   if (verifyFailedScores.length > 0) {
@@ -816,32 +851,35 @@ async function cmdJudge(argv: string[]): Promise<void> {
   const fixtureIds = reportData.entries.map((e) => e.id);
   const screenshotsDir = resolve(getTaskBundlePath(runId), "screenshots");
 
-  // Check if screenshots already exist
+  const savedProbes = readSavedProbes(reportDir);
   const hasScreenshots = fixtureIds.every((id) => existsSync(resolve(screenshotsDir, `${id}.png`)));
+  const hasProbes = fixtureIds.every((id) => Boolean(savedProbes[id]));
 
-  let screenshotResults: { fixtureId: string; screenshotPath: string | null }[];
+  let screenshotResults: ScreenshotResult[];
 
-  if (hasScreenshots) {
-    console.log(`\n[judge] Using existing screenshots from ${screenshotsDir}`);
+  if (hasScreenshots && hasProbes) {
+    console.log(`\n[judge] Using existing screenshots and probes from ${screenshotsDir}`);
     screenshotResults = fixtureIds.map((id) => ({
       fixtureId: id,
       screenshotPath: resolve(screenshotsDir, `${id}.png`),
+      probe: savedProbes[id] ?? null,
     }));
   } else {
-    // Need to capture screenshots first
+    // Need to capture screenshots & probes first
     console.log(`\n[judge] Building report app…`);
     await buildReportApp(reportDir);
 
-    console.log(`[judge] Starting report server for screenshots…`);
+    console.log(`[judge] Starting report server for probing & screenshots…`);
     const server = await startReportServer(reportDir);
 
     try {
-      console.log(`[judge] Taking ${fixtureIds.length} fixture screenshots…`);
+      console.log(`[judge] Probing & capturing ${fixtureIds.length} fixtures…`);
       const { results } = await captureFixtureScreenshots(
         { reportUrl: `${server.origin}/index.html`, screenshotsDir, fixtureIds },
         (done, total) => process.stdout.write(`\r  ${done}/${total}`),
       );
       console.log();
+      writeSavedProbes(reportDir, results);
       screenshotResults = results;
     } finally {
       await server.close();
@@ -855,6 +893,7 @@ async function cmdJudge(argv: string[]): Promise<void> {
     dsl: string;
     dataModel: Record<string, unknown>;
     screenshotPath: string | null;
+    probe?: ProbeSnapshot | null;
     evalHints?: string[];
   }[] = [];
   const failedScores: JudgeScore[] = [];
@@ -872,6 +911,7 @@ async function cmdJudge(argv: string[]): Promise<void> {
       dsl,
       dataModel: entry.dataModel,
       screenshotPath: r.screenshotPath,
+      probe: r.probe ?? null,
       evalHints: entry.evalHints,
     });
   }

@@ -26,6 +26,23 @@ Data completeness scoring rules:
 - Column headers, field labels, section titles, chart axes, legends, or component scaffolding do not count as data being surfaced.
 - These missing-data rules are component-agnostic and apply to tables, lists, cards, descriptions, charts, dashboards, and any other component type.
 
+Content truthfulness, semantics, and presentation rules (apply to BOTH text-grounded L2 and VLM L3):
+- Respect L0 Input Audit degradation mode: if L0 flags non-compliant input (e.g. >5 nesting layers, >10 fields, heterogeneous arrays, missing dictionary, missing units), do NOT penalize safe degradation; instead strictly enforce no crashes, no fabrication, and no guessing.
+- Never invent missing fields, sample-extrapolated totals/averages, units (e.g. adding "ms" or scaling 0.85 to 85% without rule), or guessed labels for undocumented numeric enums (e.g. guessing status="2" means "Completed") or non-semantic keys (e.g. guessing "f1" means "Sales"). Such fabrication/guessing is a severe error (overall <= 4).
+- Cross-check all claims in titles, headings, summaries, and KPI cards against rendered facts and dataModel:
+  * Time-range contradiction: claiming "last 3 days" when rendered dates span >3 days or are stale relative to referenceDate (e.g. August dates when referenceDate is December), or claiming month X while showing month Y -> severe error (data_completeness <= 1, overall <= 4).
+  * Filter/scope contradiction: claiming a subset (e.g. "East China critical alarms") while table includes other regions or info-level rows -> severe error (overall <= 4).
+  * Trend/direction contradiction: summary claims "improving/decreasing" while chart series rises/worsens, or arrow/delta sign contradicts the numeric change (or marks packet loss increase as green/positive) -> severe error (overall <= 4).
+  * Cross-component or aggregation contradiction: KPI count disagrees with unpaginated table rows, percentages fail to sum near 100%, counting log rows as unique devices, or unsorted/wrong Top-N ranking -> severe error (overall <= 4).
+  * Intent & negative constraint check: omitting fields explicitly requested in userInput that exist in dataModel, failing to answer the second half of a compound question, ignoring explicit negative constraints ("do not show deviceId"), or burying critical/99% anomalies while highlighting calm summary cards -> penalize (overall <= 5).
+- Presentation and readability checks:
+  * Redundant repetition: rendering the exact same dataset across multiple redundant charts/tables with no added insight -> penalize component_fit and layout_coherence (overall <= 5).
+  * Semantic color inversion: marking critical/down/failure/loss as green or healthy/online as red (check rendered badges semanticTone) -> severe presentation error (format_quality <= 1, overall <= 4).
+  * Developer leakage & raw presentation: exposing raw snake_case/code identifiers (like avg_cpu_util_pct, ERR_CONN_RESET) when clean labels are expected (except L0-flagged non-semantic keys like f1), printing raw true/false for semantic booleans (isOnline), mixing decimal precision wildly in one column, showing fractional counts ("12.5 devices"), or missing chart titles/axes/legends -> penalize format_quality (<= 1).
+  * I18n fidelity: keep technical identifiers (IP, MAC, GE0/0/1, OSPF, URL) untranslated; keep UI chrome consistent with declared targetLanguage; do not rewrite prelocalized business values.
+  * Axis unit magnitude mismatch: Y-axis declares "万元/GB" while plotted numbers are raw "元/MB" (1000x-10000x mismatch) -> severe error (format_quality <= 1, overall <= 4).
+  * Visual hierarchy: if the page has flat hierarchy (all identical font weight/size, no grouping) or needs pixel confirmation, set "needs_visual_review": true.
+
 - format_quality (0-3): Are dates, numbers, currencies, and values formatted appropriately?
   0 = Formatting errors or raw unformatted data passed through
   1 = Basic formatting with significant issues remaining

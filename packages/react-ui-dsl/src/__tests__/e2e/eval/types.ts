@@ -1,3 +1,5 @@
+import type { EvalDiagnostic, EvalTimingsMs, EvaluationStage } from "./judge/types.ts";
+
 export const VISUAL_ISSUE_TAGS = [
   "overlap",
   "wrong-direction",
@@ -20,6 +22,10 @@ export interface JudgeScore {
   visual_issues: VisualIssueTag[];
   screenshotPath: string | null;
   degraded: boolean;
+  evaluation_stage?: EvaluationStage;
+  diagnostics?: EvalDiagnostic[];
+  timings_ms?: EvalTimingsMs;
+  data_coverage_ratio?: number | null;
 }
 
 export interface FailingPattern {

@@ -2,8 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CorrectionEntry, JudgeScore } from "./types.ts";
 import { getCorrectionsPath } from "./run-manifest.ts";
-import { judgeFixture } from "./judge.ts";
-import { hashRubric } from "./rubric.ts";
+import { hashRubric, judgeFixture } from "./judge/index.ts";
 
 const CALIBRATION_TOLERANCE = 1;
 

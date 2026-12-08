@@ -18,6 +18,28 @@ interface BaseChartProps {
   style?: React.CSSProperties;
 }
 
+interface EvalEChartsRuntimeConfig {
+  renderer?: "canvas" | "svg";
+  disableAnimation?: boolean;
+  enableAria?: boolean;
+}
+
+function getEvalEChartsConfig(): EvalEChartsRuntimeConfig | undefined {
+  return (globalThis as Record<string, unknown>)["__EVAL_ECHARTS_CONFIG__"] as
+    | EvalEChartsRuntimeConfig
+    | undefined;
+}
+
+function applyEvalOptionOverrides(option: echarts.EChartsOption): echarts.EChartsOption {
+  const cfg = getEvalEChartsConfig();
+  if (!cfg) return option;
+  return {
+    ...option,
+    ...(cfg.disableAnimation ? { animation: false } : {}),
+    ...(cfg.enableAria && option.aria === undefined ? { aria: { enabled: true } } : {}),
+  };
+}
+
 export const BaseChart: React.FC<BaseChartProps> = ({ option, style }) => {
   const containerRef = React.useRef<HTMLDivElement>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
@@ -28,9 +50,14 @@ export const BaseChart: React.FC<BaseChartProps> = ({ option, style }) => {
   React.useEffect(() => {
     ensureTheme();
     if (!containerRef.current) return;
-    const chart = echarts.init(containerRef.current, THEME_NAME);
+    const cfg = getEvalEChartsConfig();
+    const chart = echarts.init(
+      containerRef.current,
+      THEME_NAME,
+      cfg?.renderer ? { renderer: cfg.renderer } : undefined,
+    );
     chartRef.current = chart;
-    chart.setOption(optionRef.current, true);
+    chart.setOption(applyEvalOptionOverrides(optionRef.current), true);
     return () => {
       chart.dispose();
       chartRef.current = null;
@@ -39,7 +66,7 @@ export const BaseChart: React.FC<BaseChartProps> = ({ option, style }) => {
 
   // Update option when it changes after mount
   React.useEffect(() => {
-    chartRef.current?.setOption(option, true);
+    chartRef.current?.setOption(applyEvalOptionOverrides(option), true);
   }, [option]);
 
   // Resize

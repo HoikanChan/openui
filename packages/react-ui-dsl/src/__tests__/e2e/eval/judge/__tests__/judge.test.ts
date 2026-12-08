@@ -9,14 +9,15 @@ const { invokeRunner } = vi.hoisted(() => ({
   invokeRunner: vi.fn(),
 }));
 
-vi.mock("./judge-runner.ts", () => ({
+vi.mock("../llm.ts", () => ({
   invokeRunner,
   resolveRunnerType: vi.fn(() => "codex"),
   resolveModel: vi.fn(() => "test-model"),
+  resolveTextModel: vi.fn(() => "test-text-model"),
 }));
 
-import { judgeFixture, judgeFixtures, makeFailedFixtureScore } from "./judge.ts";
-import { DEFAULT_RUBRIC, buildJudgeSystemPrompt } from "./rubric.ts";
+import { judgeFixture, judgeFixtures, makeFailedFixtureScore } from "../index.ts";
+import { DEFAULT_RUBRIC, buildJudgeSystemPrompt } from "../rubric.ts";
 
 describe("makeFailedFixtureScore", () => {
   it("synthesizes a zero score with the failure reason in feedback", () => {
@@ -82,7 +83,7 @@ describe("buildJudgeSystemPrompt", () => {
 });
 
 describe("judge cache", () => {
-  const cacheDir = resolve(__dirname, ".judge-cache");
+  const cacheDir = resolve(__dirname, "..", "..", ".judge-cache");
 
   beforeEach(() => {
     invokeRunner.mockReset();
@@ -124,7 +125,7 @@ describe("judge cache", () => {
 });
 
 describe("judgeFixture", () => {
-  const cacheDir = resolve(__dirname, ".judge-cache");
+  const cacheDir = resolve(__dirname, "..", "..", ".judge-cache");
 
   beforeEach(() => {
     invokeRunner.mockReset();

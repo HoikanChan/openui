@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { JudgeScore } from "./types.ts";
+import type { JudgeScore } from "../types.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const CACHE_DIR = resolve(__dirname, ".judge-cache");
+// Keep cache at eval/.judge-cache so existing runs and tests share one cache root.
+const CACHE_DIR = resolve(__dirname, "..", ".judge-cache");
 
 export interface JudgeCacheKeyInput {
   dsl: string;
@@ -13,12 +14,10 @@ export interface JudgeCacheKeyInput {
   screenshotPath: string | null;
   rubricText: string;
   judgeModel: string;
+  mode?: string;
+  probeHash?: string;
 }
 
-/**
- * Compute cache key from judge input parameters.
- * Key is sha256 of dsl + userText + screenshot_hash + rubric_hash + model.
- */
 export function computeJudgeCacheKey(input: JudgeCacheKeyInput): string {
   const screenshotHash = input.screenshotPath && existsSync(input.screenshotPath)
     ? createHash("sha256").update(readFileSync(input.screenshotPath)).digest("hex").slice(0, 16)
@@ -33,6 +32,8 @@ export function computeJudgeCacheKey(input: JudgeCacheKeyInput): string {
     screenshotHash,
     rubricHash,
     input.judgeModel,
+    input.mode ?? "tiered",
+    input.probeHash ?? "no-probe",
   ].join("|");
 
   return createHash("sha256").update(keyMaterial).digest("hex");
@@ -44,9 +45,6 @@ function getCachePath(key: string): string {
   return resolve(dir, `${key}.json`);
 }
 
-/**
- * Read cached judge score if exists.
- */
 export function readJudgeCache(key: string): JudgeScore | null {
   const path = getCachePath(key);
   if (!existsSync(path)) return null;
@@ -58,10 +56,6 @@ export function readJudgeCache(key: string): JudgeScore | null {
   }
 }
 
-/**
- * Write judge score to cache.
- * Uses atomic write (.tmp + rename) for concurrency safety.
- */
 export function writeJudgeCache(key: string, score: JudgeScore): void {
   const path = getCachePath(key);
   const dir = dirname(path);
@@ -73,9 +67,6 @@ export function writeJudgeCache(key: string, score: JudgeScore): void {
   renameSync(tmpPath, path);
 }
 
-/**
- * Clear the entire judge cache directory.
- */
 export function clearJudgeCache(): void {
   if (existsSync(CACHE_DIR)) {
     rmSync(CACHE_DIR, { recursive: true, force: true });
