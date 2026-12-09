@@ -2,8 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CorrectionEntry, JudgeScore } from "./types.ts";
 import { getCorrectionsPath } from "./run-manifest.ts";
-import { judgeFixture } from "./judge.ts";
-import { hashRubric } from "./rubric.ts";
+import { hashRubric, judgeFixture } from "./judge/index.ts";
 
 const CALIBRATION_TOLERANCE = 1;
 
@@ -131,7 +130,7 @@ export async function runCalibration(input: CalibrationInput): Promise<Calibrati
 
 function checkDivergence(
   judged: JudgeScore,
-  corrections: Partial<Pick<JudgeScore, "component_fit" | "data_completeness" | "format_quality" | "layout_coherence" | "overall">>,
+  corrections: Partial<Pick<JudgeScore, "data_accuracy" | "intent_fulfillment" | "visual_layout" | "overall">>,
 ): boolean {
   for (const [key, expected] of Object.entries(corrections) as Array<[keyof typeof corrections, number]>) {
     const actual = judged[key as keyof JudgeScore];

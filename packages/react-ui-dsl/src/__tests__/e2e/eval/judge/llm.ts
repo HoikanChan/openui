@@ -12,6 +12,7 @@ export interface RunnerInput {
   userText: string;
   screenshotPath: string | null;
   fixtureId: string;
+  modelOverride?: string;
 }
 
 export function resolveRunnerType(): JudgeRunnerType {
@@ -29,8 +30,14 @@ export function resolveModel(runner: JudgeRunnerType): string {
   return process.env["LLM_MODEL"] ?? "gpt-4o";
 }
 
+export function resolveTextModel(runner: JudgeRunnerType): string {
+  const textOverride = process.env["LLM_TEXT_JUDGE_MODEL"];
+  if (textOverride) return textOverride;
+  return resolveModel(runner);
+}
+
 export async function invokeRunner(type: JudgeRunnerType, input: RunnerInput): Promise<string> {
-  const model = resolveModel(type);
+  const model = input.modelOverride ?? resolveModel(type);
   switch (type) {
     case "claude-code": return runClaudeCode(input, model);
     case "codex": return runCodex(input, model);
@@ -46,10 +53,13 @@ async function runLlmApi(input: RunnerInput, model: string): Promise<string> {
   if (!apiKey) throw new Error("LLM_API_KEY is required when EVAL_JUDGE_RUNNER=llm-api (default)");
 
   const httpsProxy = process.env["HTTPS_PROXY"];
+  const timeoutMs = Number(process.env["EVAL_LLM_TIMEOUT_MS"] ?? "90000");
   const client = new OpenAI({
     apiKey,
     baseURL: process.env["LLM_BASE_URL"],
     httpAgent: httpsProxy ? new HttpsProxyAgent(httpsProxy) : undefined,
+    timeout: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 90_000,
+    maxRetries: 1,
     dangerouslyAllowBrowser: true,
   });
 

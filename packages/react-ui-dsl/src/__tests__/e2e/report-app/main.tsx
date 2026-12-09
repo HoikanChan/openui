@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import * as echarts from "echarts";
 import { Renderer } from "@cloudsop/openui-react-lang";
 import { dslLibrary } from "@cloudsop/openui-react-ui-dsl";
 // Per-target global stylesheet, resolved by the report-app vite build:
@@ -7,17 +8,32 @@ import { dslLibrary } from "@cloudsop/openui-react-ui-dsl";
 import "virtual:react-ui-dsl-view-styles";
 import "./styles.css";
 
+// Expose ECharts singleton to Playwright eval browser probes (getOption / getZr).
+(window as unknown as Record<string, unknown>)["__EVAL_ECHARTS__"] = echarts;
+
+type EvalDiagnostic = {
+  ruleId: string;
+  source: string;
+  severity: "hard" | "soft" | "info";
+  dimension: string;
+  visualTag?: string;
+  message: string;
+};
+
 type JudgeScore = {
   fixtureId: string;
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   overall: number;
   feedback: string;
   visual_issues?: string[];
   screenshotPath: string | null;
   degraded: boolean;
+  evaluation_stage?: "deterministic" | "text-llm" | "vlm" | "gate-failed";
+  diagnostics?: EvalDiagnostic[];
+  timings_ms?: { probe?: number; rules?: number; llm?: number; total?: number };
+  data_coverage_ratio?: number | null;
 };
 
 type FailingPattern = {
@@ -106,12 +122,31 @@ function ScoreBar({ label, value, max }: { label: string; value: number; max: nu
   );
 }
 
+function formatDuration(ms: number | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+}
+
 function JudgeScorePanel({ score }: { score: JudgeScore }) {
   const visualIssues = score.visual_issues ?? [];
+  const diagnostics = score.diagnostics ?? [];
+  const stage = score.evaluation_stage;
+  const llmTime = formatDuration(score.timings_ms?.llm);
+  const covPct =
+    typeof score.data_coverage_ratio === "number"
+      ? `${Math.round(score.data_coverage_ratio * 100)}%`
+      : null;
 
   return (
-    <details className="entry-details judge-scores">
-      <summary>Judge Scores (overall: {score.overall}/10{score.degraded ? " [degraded]" : ""})</summary>
+    <details open className="entry-details judge-scores">
+      <summary>
+        <span>
+          Judge Scores (overall: {score.overall}/10{score.degraded ? " [degraded]" : ""})
+        </span>
+        {stage ? <span className={`stage-chip stage-${stage}`}>{stage}</span> : null}
+        {llmTime ? <span className="meta-chip">LLM: {llmTime}</span> : null}
+        {covPct ? <span className="meta-chip">Coverage: {covPct}</span> : null}
+      </summary>
       <p className="judge-feedback">{score.feedback}</p>
       {visualIssues.length > 0 ? (
         <div className="issue-list">
@@ -120,10 +155,20 @@ function JudgeScorePanel({ score }: { score: JudgeScore }) {
           ))}
         </div>
       ) : null}
-      <ScoreBar label="Component fit" value={score.component_fit} max={3} />
-      <ScoreBar label="Data completeness" value={score.data_completeness} max={3} />
-      <ScoreBar label="Format quality" value={score.format_quality} max={3} />
-      <ScoreBar label="Layout coherence" value={score.layout_coherence} max={3} />
+      {diagnostics.length > 0 ? (
+        <ul className="diagnostic-list">
+          {diagnostics.map((d, idx) => (
+            <li key={`${d.ruleId}-${idx}`} className={`diag-item diag-${d.severity}`}>
+              <span className={`diag-badge diag-badge-${d.severity}`}>{d.severity.toUpperCase()}</span>
+              <code>{d.ruleId}</code>
+              <span>{d.message}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <ScoreBar label="数据正确与完整 (50%)" value={score.data_accuracy} max={3} />
+      <ScoreBar label="意图遵从 (35%)" value={score.intent_fulfillment} max={3} />
+      <ScoreBar label="布局排版 (15%)" value={score.visual_layout} max={3} />
     </details>
   );
 }
@@ -177,6 +222,11 @@ function PreviewCard({ entry, delta }: { entry: ReportEntry; delta?: number }) {
 function App() {
   const report = readReportData();
   const deltaMap: Record<string, number> = report.delta?.per_fixture ?? {};
+  const stageCounts = (report.judge_scores ?? []).reduce<Record<string, number>>((acc, s) => {
+    if (s.evaluation_stage) acc[s.evaluation_stage] = (acc[s.evaluation_stage] ?? 0) + 1;
+    return acc;
+  }, {});
+  const hasStages = Object.keys(stageCounts).length > 0;
 
   return (
     <main className="page">
@@ -206,6 +256,14 @@ function App() {
             <div>
               <span>Quality</span>
               <strong>{report.summary.overallScore.toFixed(1)}/10</strong>
+            </div>
+          )}
+          {hasStages && (
+            <div>
+              <span>L1 / L2 / L3</span>
+              <strong>
+                {stageCounts["deterministic"] ?? 0}/{stageCounts["text-llm"] ?? 0}/{stageCounts["vlm"] ?? 0}
+              </strong>
             </div>
           )}
           {report.delta && (

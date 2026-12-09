@@ -5,12 +5,11 @@ import type { JudgeScore } from "./types.ts";
 function makeScore(fixtureId: string, overrides: Partial<JudgeScore> = {}): JudgeScore {
   return {
     fixtureId,
-    component_fit: 3,
-    data_completeness: 3,
-    format_quality: 3,
-    layout_coherence: 3,
+    data_accuracy: 3,
+    intent_fulfillment: 3,
+    visual_layout: 3,
     overall: 10,
-    feedback: "great",
+    feedback: "无明显问题",
     visual_issues: [],
     screenshotPath: null,
     degraded: false,
@@ -28,47 +27,41 @@ describe("aggregateFailingPatterns", () => {
     expect(aggregateFailingPatterns(scores)).toEqual([]);
   });
 
-  it("identifies component_fit pattern when multiple fixtures have low fit scores", () => {
+  it("identifies intent_fulfillment pattern when multiple fixtures have low intent scores", () => {
     const scores = [
-      makeScore("a", { component_fit: 0, overall: 4 }),
-      makeScore("b", { component_fit: 1, overall: 5 }),
+      makeScore("a", { intent_fulfillment: 0, overall: 3 }),
+      makeScore("b", { intent_fulfillment: 1, overall: 5 }),
       makeScore("c"),
     ];
     const patterns = aggregateFailingPatterns(scores);
-    const fitPattern = patterns.find((p) => p.pattern === "Poor component selection");
-    expect(fitPattern).toBeDefined();
-    expect(fitPattern!.affected_fixtures).toContain("a");
-    expect(fitPattern!.affected_fixtures).toContain("b");
-    expect(fitPattern!.affected_fixtures).not.toContain("c");
+    const intentPattern = patterns.find((p) => p.pattern === "User intent or visualization mismatch");
+    expect(intentPattern).toBeDefined();
+    expect(intentPattern!.affected_fixtures).toContain("a");
+    expect(intentPattern!.affected_fixtures).toContain("b");
+    expect(intentPattern!.affected_fixtures).not.toContain("c");
   });
 
-  it("identifies data_completeness pattern", () => {
+  it("identifies data_accuracy pattern", () => {
     const scores = [
-      makeScore("x", { data_completeness: 0, overall: 3 }),
+      makeScore("x", { data_accuracy: 0, overall: 1 }),
       makeScore("y"),
     ];
     const patterns = aggregateFailingPatterns(scores);
-    const completenessPattern = patterns.find((p) => p.pattern === "Missing data fields");
-    expect(completenessPattern).toBeDefined();
-    expect(completenessPattern!.affected_fixtures).toEqual(["x"]);
+    const dataPattern = patterns.find((p) => p.pattern === "Data accuracy or completeness defect");
+    expect(dataPattern).toBeDefined();
+    expect(dataPattern!.affected_fixtures).toEqual(["x"]);
   });
 
-  it("identifies format_quality pattern", () => {
-    const scores = [makeScore("fmt", { format_quality: 1, overall: 6 })];
+  it("identifies visual_layout pattern", () => {
+    const scores = [makeScore("layout", { visual_layout: 0, overall: 4 })];
     const patterns = aggregateFailingPatterns(scores);
-    expect(patterns.some((p) => p.pattern === "Poor value formatting")).toBe(true);
-  });
-
-  it("identifies layout_coherence pattern", () => {
-    const scores = [makeScore("layout", { layout_coherence: 0, overall: 4 })];
-    const patterns = aggregateFailingPatterns(scores);
-    expect(patterns.some((p) => p.pattern === "Incoherent layout")).toBe(true);
+    expect(patterns.some((p) => p.pattern === "Visual layout or readability issue")).toBe(true);
   });
 
   it("creates issue-specific patterns from repeated visual issue tags", () => {
     const scores = [
-      makeScore("a", { layout_coherence: 1, overall: 5, visual_issues: ["overlap"] }),
-      makeScore("b", { layout_coherence: 2, overall: 6, visual_issues: ["overlap", "crowded"] }),
+      makeScore("a", { visual_layout: 1, overall: 5, visual_issues: ["overlap"] }),
+      makeScore("b", { visual_layout: 2, overall: 6, visual_issues: ["overlap", "crowded"] }),
       makeScore("c", { visual_issues: ["crowded"] }),
     ];
 
@@ -82,7 +75,7 @@ describe("aggregateFailingPatterns", () => {
 
   it("sorts patterns by avg_score_impact descending", () => {
     const scores = [
-      makeScore("a", { component_fit: 0, data_completeness: 0, overall: 2 }),
+      makeScore("a", { intent_fulfillment: 0, data_accuracy: 0, overall: 1 }),
     ];
     const patterns = aggregateFailingPatterns(scores);
     for (let i = 1; i < patterns.length; i++) {
@@ -91,7 +84,7 @@ describe("aggregateFailingPatterns", () => {
   });
 
   it("includes agent_hint and likely_cause for each pattern", () => {
-    const scores = [makeScore("a", { component_fit: 0, overall: 3 })];
+    const scores = [makeScore("a", { intent_fulfillment: 0, overall: 3 })];
     const patterns = aggregateFailingPatterns(scores);
     for (const p of patterns) {
       expect(p.agent_hint).toBeTruthy();

@@ -14,9 +14,9 @@ body {
 }
 
 .page {
-  max-width: 1440px;
+  max-width: 1560px;
   margin: 0 auto;
-  padding: 32px;
+  padding: 24px;
 }
 
 .page-header {
@@ -152,6 +152,135 @@ body {
   color: #9f1239;
   font-size: 12px;
   font-weight: 600;
+}
+
+.stage-chip,
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.stage-deterministic {
+  background: #e7f8ee;
+  color: #177245;
+  border: 1px solid #bbf7d0;
+}
+
+.stage-text-llm {
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+
+.stage-vlm {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
+.stage-gate-failed {
+  background: #fdecec;
+  color: #b42318;
+  border: 1px solid #fecaca;
+}
+
+.meta-chip {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.diagnostic-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: grid;
+  gap: 6px;
+}
+
+.diag-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.diag-item code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.diag-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.diag-badge-hard {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.diag-badge-soft {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.diag-badge-info {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.score-bar {
+  display: grid;
+  grid-template-columns: 140px 1fr 48px;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.score-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.score-fill {
+  height: 100%;
+  background: #2563eb;
+  border-radius: 999px;
+}
+
+.failing-patterns {
+  margin-bottom: 24px;
+  padding: 20px;
+  background: #fff;
+  border: 1px solid #d8deea;
+  border-radius: 16px;
+}
+
+.pattern-entry {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
 }
 
 .entry-details summary {

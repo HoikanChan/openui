@@ -1,77 +1,59 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { resolve } from "node:path";
-import type { Browser, Page } from "playwright";
+import {
+  captureAndProbeFixtures,
+  type CaptureAndProbeOptions,
+  type FixtureCaptureAndProbeResult,
+  type ProbeSnapshot,
+} from "./judge/index.ts";
+
+export type { ProbeSnapshot };
 
 export interface ScreenshotOptions {
   reportUrl: string;
   screenshotsDir: string;
   fixtureIds: string[];
   waitMs?: number;
+  captureScreenshots?: "always" | "none";
+  chartRenderer?: "canvas" | "svg";
+  disableAnimation?: boolean;
 }
 
 export interface ScreenshotResult {
   fixtureId: string;
   screenshotPath: string | null;
+  probe?: ProbeSnapshot | null;
   error?: string;
-}
-
-async function importPlaywright(): Promise<typeof import("playwright")> {
-  try {
-    return await import("playwright");
-  } catch {
-    throw new Error(
-      "Playwright is not installed. Run: pnpm --filter @cloudsop/openui-react-ui-dsl add -D playwright && pnpm exec playwright install chromium",
-    );
-  }
 }
 
 export async function captureFixtureScreenshots(
   options: ScreenshotOptions,
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ results: ScreenshotResult[]; degraded: boolean }> {
-  const { reportUrl, screenshotsDir, fixtureIds, waitMs = 500 } = options;
+  const envRenderer = process.env["EVAL_CHART_RENDERER"];
+  const chartRenderer =
+    options.chartRenderer ??
+    (envRenderer === "svg" || envRenderer === "canvas" ? envRenderer : undefined);
+  const envCapture = process.env["EVAL_CAPTURE_SCREENSHOTS"];
+  const captureScreenshots =
+    options.captureScreenshots ?? (envCapture === "none" ? "none" : "always");
 
-  mkdirSync(screenshotsDir, { recursive: true });
+  const probeOptions: CaptureAndProbeOptions = {
+    reportUrl: options.reportUrl,
+    screenshotsDir: options.screenshotsDir,
+    fixtureIds: options.fixtureIds,
+    waitMs: options.waitMs,
+    captureScreenshots,
+    chartRenderer,
+    disableAnimation: options.disableAnimation ?? true,
+  };
 
-  const playwright = await importPlaywright();
-  const browser: Browser = await playwright.chromium.launch({ headless: true });
-
-  let degraded = false;
-  const results: ScreenshotResult[] = [];
-
-  try {
-    const page: Page = await browser.newPage();
-    await page.setViewportSize({ width: 1280, height: 900 });
-
-    await page.goto(reportUrl, { waitUntil: "networkidle" });
-    await page.waitForTimeout(waitMs);
-
-    for (let i = 0; i < fixtureIds.length; i++) {
-      const fixtureId = fixtureIds[i]!;
-      const screenshotPath = resolve(screenshotsDir, `${fixtureId}.png`);
-
-      try {
-        const previewShell = page.locator(`[data-fixture-id="${fixtureId}"] .preview-shell`);
-        const count = await previewShell.count();
-
-        if (count === 0) {
-          results.push({ fixtureId, screenshotPath: null, error: "Element not found in report page" });
-          degraded = true;
-        } else {
-          await previewShell.screenshot({ path: screenshotPath });
-          results.push({ fixtureId, screenshotPath });
-        }
-      } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
-        results.push({ fixtureId, screenshotPath: null, error });
-        degraded = true;
-      }
-
-      onProgress?.(i + 1, fixtureIds.length);
-    }
-  } finally {
-    await browser.close();
-  }
-
-  return { results, degraded };
+  const { results, degraded } = await captureAndProbeFixtures(probeOptions, onProgress);
+  return {
+    degraded,
+    results: results.map((r: FixtureCaptureAndProbeResult) => ({
+      fixtureId: r.fixtureId,
+      screenshotPath: r.screenshotPath,
+      probe: r.probe,
+      error: r.error,
+    })),
+  };
 }

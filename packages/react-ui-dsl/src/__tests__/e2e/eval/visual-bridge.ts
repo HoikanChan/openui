@@ -35,7 +35,12 @@ import { build } from "vite";
 import type { E2EReportData, E2EReportEntry } from "../report.ts";
 import { reactUiDslViewTargetPlugin } from "../report-cli.mjs";
 import { aggregateFailingPatterns, computeOverallScore } from "./failing-patterns.ts";
-import { judgeFixturesIncremental, makeFailedFixtureScore } from "./judge.ts";
+import {
+  captureAndProbeFixtures,
+  judgeFixturesIncremental,
+  makeFailedFixtureScore,
+  type ProbeSnapshot,
+} from "./judge/index.ts";
 import { pushVisualJudgeFeedback, writeLangSmithRunMap } from "./langsmith-feedback.ts";
 import type { JudgeScore } from "./types.ts";
 
@@ -77,6 +82,7 @@ interface BridgeCase {
   id: string;
   component: string;
   prompt: string;
+  evalHints?: string[];
   dataModel: Record<string, unknown>;
   dsl: string;
   langsmithRunId?: string;
@@ -178,13 +184,17 @@ function loadFromAbMetrics(metricsPath: string, fixturesDir: string): LoadedBrid
   for (const fx of metrics.fixtures ?? []) {
     const fixtureFile = resolve(fixturesDir, `${fx.id}.json`);
     let prompt = "";
+    let evalHints: string[] | undefined;
     let dataModel: Record<string, unknown> = {};
     if (existsSync(fixtureFile)) {
       const parsed = JSON.parse(readFileSync(fixtureFile, "utf-8")) as {
-        meta?: { prompt?: string };
+        meta?: { prompt?: string; evalHints?: string[] };
         data?: unknown;
       };
       prompt = parsed.meta?.prompt ?? "";
+      if (Array.isArray(parsed.meta?.evalHints) && parsed.meta.evalHints.length > 0) {
+        evalHints = parsed.meta.evalHints;
+      }
       if (parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)) {
         dataModel = parsed.data as Record<string, unknown>;
       }
@@ -195,6 +205,7 @@ function loadFromAbMetrics(metricsPath: string, fixturesDir: string): LoadedBrid
       id: fx.id,
       component: `ab-${metrics.arm ?? "unknown"}:${fx.status ?? "NONE"}`,
       prompt,
+      evalHints,
       dataModel,
       dsl,
       langsmithRunId: fx.langsmithRunId,
@@ -269,6 +280,7 @@ async function startStaticServer(dir: string): Promise<{ origin: string; close: 
 interface CapturedRender {
   fixtureId: string;
   screenshotPath: string | null;
+  probe: ProbeSnapshot | null;
   renderPassed: boolean;
   renderError?: string;
 }
@@ -278,65 +290,41 @@ async function renderAndCaptureAll(
   screenshotsDir: string,
   fixtureIds: string[],
 ): Promise<CapturedRender[]> {
-  mkdirSync(screenshotsDir, { recursive: true });
-  const playwright = await import("playwright");
-  const browser = await playwright.chromium.launch({ headless: true });
-  const results: CapturedRender[] = [];
-  try {
-    const page = await browser.newPage();
-    await page.setViewportSize({ width: 1280, height: 900 });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (err) => pageErrors.push(err.message));
+  const { results } = await captureAndProbeFixtures({
+    reportUrl,
+    screenshotsDir,
+    fixtureIds,
+    captureScreenshots: process.env["EVAL_CAPTURE_SCREENSHOTS"] === "none" ? "none" : "always",
+    disableAnimation: true,
+  });
 
-    await page.goto(reportUrl, { waitUntil: "networkidle" });
-    await page.waitForTimeout(800);
-
-    for (const fixtureId of fixtureIds) {
-      const screenshotPath = resolve(screenshotsDir, `${fixtureId}.png`);
-      const shell = page.locator(`[data-fixture-id="${fixtureId}"] .preview-shell`);
-      if ((await shell.count()) === 0) {
-        results.push({
-          fixtureId,
-          screenshotPath: null,
-          renderPassed: false,
-          renderError: "Preview container not found",
-        });
-        continue;
-      }
-
-      const errorBanner = shell.locator(".preview-error");
-      let renderPassed = true;
-      let renderError: string | undefined;
-      if ((await errorBanner.count()) > 0) {
-        renderPassed = false;
-        renderError = (await errorBanner.first().innerText()).trim();
-      } else {
-        const box = await shell.boundingBox();
-        if (!box || box.width < 20 || box.height < 20) {
-          renderPassed = false;
-          renderError = `Rendered container too small (${box?.width ?? 0}x${box?.height ?? 0})`;
-        }
-      }
-
-      try {
-        await shell.screenshot({ path: screenshotPath });
-        results.push({ fixtureId, screenshotPath, renderPassed, renderError });
-      } catch (err) {
-        results.push({
-          fixtureId,
-          screenshotPath: null,
-          renderPassed: false,
-          renderError: err instanceof Error ? err.message : String(err),
-        });
-      }
+  return results.map((r) => {
+    if (!r.probe) {
+      return {
+        fixtureId: r.fixtureId,
+        screenshotPath: r.screenshotPath,
+        probe: null,
+        renderPassed: false,
+        renderError: r.error ?? "Preview container not found",
+      };
     }
-    if (pageErrors.length > 0) {
-      console.warn(`[visual-bridge] browser pageerror(s): ${pageErrors.join(" | ")}`);
+    let renderPassed = true;
+    let renderError: string | undefined;
+    if (r.probe.hasRenderError) {
+      renderPassed = false;
+      renderError = r.probe.renderErrorText || "Preview render error";
+    } else if (r.probe.containerRect.width < 20 || r.probe.containerRect.height < 20) {
+      renderPassed = false;
+      renderError = `Rendered container too small (${r.probe.containerRect.width}x${r.probe.containerRect.height})`;
     }
-  } finally {
-    await browser.close();
-  }
-  return results;
+    return {
+      fixtureId: r.fixtureId,
+      screenshotPath: r.screenshotPath,
+      probe: r.probe,
+      renderPassed,
+      renderError,
+    };
+  });
 }
 
 async function main(): Promise<void> {
@@ -421,6 +409,10 @@ async function main(): Promise<void> {
     dsl: string;
     dataModel: Record<string, unknown>;
     screenshotPath: string | null;
+    probe?: ProbeSnapshot | null;
+    evalHints?: string[];
+    userInput?: string;
+    referenceDate?: string;
   }> = [];
   const failedScores: JudgeScore[] = [];
 
@@ -442,6 +434,10 @@ async function main(): Promise<void> {
       dsl: item.dsl,
       dataModel: item.dataModel,
       screenshotPath: cap.screenshotPath,
+      probe: cap.probe,
+      evalHints: item.evalHints,
+      userInput: item.prompt,
+      referenceDate: process.env["EVAL_REFERENCE_DATE"],
     });
   }
 
@@ -453,8 +449,7 @@ async function main(): Promise<void> {
       ? await judgeFixturesIncremental(judgeInputs, async (score) => {
           console.log(
             `[visual-bridge] judged ${score.fixtureId}: overall=${score.overall}/10 ` +
-              `(fit=${score.component_fit}, data=${score.data_completeness}, ` +
-              `fmt=${score.format_quality}, layout=${score.layout_coherence})`,
+              `(data=${score.data_accuracy}, intent=${score.intent_fulfillment}, layout=${score.visual_layout})`,
           );
         })
       : [];
@@ -516,10 +511,9 @@ async function main(): Promise<void> {
       fixtureId: s.fixtureId,
       renderPassed: renderMap[s.fixtureId]?.passed ?? false,
       overall: s.overall,
-      component_fit: s.component_fit,
-      data_completeness: s.data_completeness,
-      format_quality: s.format_quality,
-      layout_coherence: s.layout_coherence,
+      data_accuracy: s.data_accuracy,
+      intent_fulfillment: s.intent_fulfillment,
+      visual_layout: s.visual_layout,
       visual_issues: s.visual_issues,
       feedback: s.feedback,
       screenshotPath: s.screenshotPath,

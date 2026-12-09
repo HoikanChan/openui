@@ -29,12 +29,11 @@ function testRunId(): string {
 function fakeScore(fixtureId: string): JudgeScore {
   return {
     fixtureId,
-    component_fit: 2,
-    data_completeness: 2,
-    format_quality: 2,
-    layout_coherence: 2,
+    data_accuracy: 2,
+    intent_fulfillment: 2,
+    visual_layout: 2,
     overall: 7,
-    feedback: "looks ok",
+    feedback: "无明显问题",
     visual_issues: [],
     screenshotPath: null,
     degraded: false,

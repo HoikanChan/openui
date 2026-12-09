@@ -1,3 +1,5 @@
+import type { EvalDiagnostic, EvalTimingsMs, EvaluationStage } from "./judge/types.ts";
+
 export const VISUAL_ISSUE_TAGS = [
   "overlap",
   "wrong-direction",
@@ -11,15 +13,18 @@ export type VisualIssueTag = (typeof VISUAL_ISSUE_TAGS)[number];
 
 export interface JudgeScore {
   fixtureId: string;
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   overall: number;
   feedback: string;
   visual_issues: VisualIssueTag[];
   screenshotPath: string | null;
   degraded: boolean;
+  evaluation_stage?: EvaluationStage;
+  diagnostics?: EvalDiagnostic[];
+  timings_ms?: EvalTimingsMs;
+  data_coverage_ratio?: number | null;
 }
 
 export interface FailingPattern {
@@ -121,7 +126,7 @@ export interface CorrectionEntry {
   score_corrections?: Partial<
     Pick<
       JudgeScore,
-      "component_fit" | "data_completeness" | "format_quality" | "layout_coherence" | "overall"
+      "data_accuracy" | "intent_fulfillment" | "visual_layout" | "overall"
     >
   >;
   text_feedback?: string;

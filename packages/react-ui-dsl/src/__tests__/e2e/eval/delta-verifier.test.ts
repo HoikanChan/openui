@@ -5,10 +5,9 @@ import type { JudgeScore } from "./types.ts";
 function makeScore(fixtureId: string, overall: number): JudgeScore {
   return {
     fixtureId,
-    component_fit: 3,
-    data_completeness: 3,
-    format_quality: 3,
-    layout_coherence: 3,
+    data_accuracy: 3,
+    intent_fulfillment: 3,
+    visual_layout: 3,
     overall,
     feedback: "",
     visual_issues: [],

@@ -214,10 +214,9 @@ async function uploadVisualRenderChildRun(options: {
 
   const outputsPayload = {
     overall: roundScore(score.overall),
-    component_fit: roundScore(score.component_fit),
-    data_completeness: roundScore(score.data_completeness),
-    format_quality: roundScore(score.format_quality),
-    layout_coherence: roundScore(score.layout_coherence),
+    data_accuracy: roundScore(score.data_accuracy),
+    intent_fulfillment: roundScore(score.intent_fulfillment),
+    visual_layout: roundScore(score.visual_layout),
     feedback: score.feedback ?? "",
     visual_issues: score.visual_issues ?? [],
     degraded: score.degraded,
@@ -329,10 +328,9 @@ export async function pushVisualJudgeFeedback(options: {
 
     const metrics: Array<[string, number]> = [
       ["render_passed", renderPassed ? 1 : 0],
-      ["visual_component_fit", score.component_fit],
-      ["visual_data_completeness", score.data_completeness],
-      ["visual_format_quality", score.format_quality],
-      ["visual_layout_coherence", score.layout_coherence],
+      ["visual_data_accuracy", score.data_accuracy],
+      ["visual_intent_fulfillment", score.intent_fulfillment],
+      ["visual_layout", score.visual_layout],
       ["visual_overall", score.overall],
     ];
     for (const [key, value] of metrics) {
