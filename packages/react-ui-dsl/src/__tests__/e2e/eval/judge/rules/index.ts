@@ -36,6 +36,28 @@ export const DEFAULT_RULES: EvalRule[] = [
   ...AVA_RULES,
 ];
 
+/**
+ * Weighted overall score (0-10) with core weakness gating (木桶短板熔断):
+ * - data_accuracy (50%) + intent_fulfillment (35%) + visual_layout (15%)
+ * - Hard caps: data_accuracy=0 -> <=1, data_accuracy=1 -> <=3, intent_fulfillment=0 -> <=3, intent_fulfillment=1 -> <=5
+ */
+export function computeWeightedOverall(dims: {
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
+}): number {
+  const weighted =
+    dims.data_accuracy * 0.5 +
+    dims.intent_fulfillment * 0.35 +
+    dims.visual_layout * 0.15;
+  let score = Math.max(0, Math.min(10, Math.round((weighted / 3) * 10)));
+  if (dims.data_accuracy <= 0) score = Math.min(score, 1);
+  else if (dims.data_accuracy === 1) score = Math.min(score, 3);
+  if (dims.intent_fulfillment <= 0) score = Math.min(score, 3);
+  else if (dims.intent_fulfillment === 1) score = Math.min(score, 5);
+  return score;
+}
+
 export function buildRenderedEvidenceSummary(
   ctx: EvalContext,
   diagnostics: EvalDiagnostic[],
@@ -56,9 +78,10 @@ export function buildRenderedEvidenceSummary(
       `I18n contract: mode=${ctx.i18nConfig.mode ?? "unspecified"}, targetLanguage=${ctx.i18nConfig.targetLanguage ?? "unspecified"}, locale=${ctx.i18nConfig.locale ?? "unspecified"}, percentScaleDeclared=${Boolean(ctx.i18nConfig.percentScaleDeclared)}`,
     );
   }
-  if (inputAudit.violations.length > 0) {
+  const m1Violations = inputAudit.violations.filter((v) => v.level === "M1");
+  if (m1Violations.length > 0) {
     lines.push(
-      `L0 Input Spec Audit (degradeMode=${inputAudit.degradeMode}): ${inputAudit.violations.map((v) => `[${v.level}:${v.code}] ${v.summary}`).join(" | ")}`,
+      `L0 Input Spec Audit (degradeMode=${inputAudit.degradeMode}): ${m1Violations.map((v) => `[${v.level}:${v.code}] ${v.summary}`).join(" | ")}`,
     );
   }
   if (probe.hasRenderError) {
@@ -66,12 +89,33 @@ export function buildRenderedEvidenceSummary(
   }
   if (probe.tableStats.tableCount > 0) {
     const colSummary = probe.tableStats.columns?.length
-      ? `, columns=[${probe.tableStats.columns.map((c) => `${c.header}(${c.nonEmptyCount}/${c.totalCells})`).join(", ")}]`
+      ? `, columns=[${probe.tableStats.columns
+          .map(
+            (c) =>
+              `${c.header}(值=${c.nonEmptyCount},占位=${c.placeholderCount ?? 0},真空白=${c.blankCount ?? 0}/${c.totalCells})`,
+          )
+          .join(", ")}]`
+      : "";
+    const perTableSummary = probe.tableStats.tables?.length
+      ? `, perTable=[${probe.tableStats.tables.map((t) => `#${t.index + 1}(rows=${t.dataRowCount}${t.hasEmptyState ? ",EMPTY" : ""})`).join(", ")}]`
       : "";
     const pagSummary =
       probe.tableStats.paginationTotal != null ? `, paginationTotal=${probe.tableStats.paginationTotal}` : "";
     lines.push(
-      `Tables: ${probe.tableStats.tableCount} (dataRows=${probe.tableStats.dataRowCount}, emptyStates=${probe.tableStats.emptyStateCount}${pagSummary}${colSummary})`,
+      `Tables: ${probe.tableStats.tableCount} (dataRows=${probe.tableStats.dataRowCount}, emptyStates=${probe.tableStats.emptyStateCount}${perTableSummary}${pagSummary}${colSummary})`,
+    );
+  }
+  if ((probe.layoutAnomalies?.cardCount ?? 0) > 0) {
+    lines.push(`Rendered Card count: ${probe.layoutAnomalies!.cardCount}`);
+  }
+  if ((probe.layoutAnomalies?.splitValueUnits?.length ?? 0) > 0) {
+    lines.push(
+      `Value/unit line breaks detected: ${probe.layoutAnomalies!.splitValueUnits!.map((s) => `"${s.valuePart}" / "${s.unitPart}" (dy=${s.deltaY}px)`).join("; ")}`,
+    );
+  }
+  if ((probe.layoutAnomalies?.squeezedSideBySideTables?.length ?? 0) > 0) {
+    lines.push(
+      `Side-by-side squeezed tables detected: ${probe.layoutAnomalies!.squeezedSideBySideTables!.map((t) => `${t.columnCount}-col table squeezed to ${t.widthPx}px/${t.rootWidthPx}px beside ${t.siblingCount - 1} sibling panel(s)`).join("; ")}`,
     );
   }
   if (probe.emptyIndicatorTexts.length > 0) {
@@ -118,7 +162,7 @@ export function buildRenderedEvidenceSummary(
             .join("; ")
         : "";
       const zrDesc = chart.zrStats
-        ? `zrDataGraphics=${chart.zrStats.dataGraphicCount}, zrTexts=${chart.zrStats.textBoxes.length}${chart.zrStats.renderedAxisTicks?.length ? `, renderedTicks=[${chart.zrStats.renderedAxisTicks.slice(0, 8).join(", ")}]` : ""}`
+        ? `zrDataGraphics=${chart.zrStats.dataGraphicCount}${chart.zrStats.barGraphicCount !== undefined ? `, bars=${chart.zrStats.barGraphicCount}` : ""}${chart.zrStats.sectorGraphicCount !== undefined ? `, sectors=${chart.zrStats.sectorGraphicCount}` : ""}${chart.zrStats.lineGraphicCount !== undefined ? `, lines=${chart.zrStats.lineGraphicCount}` : ""}${chart.zrStats.symbolGraphicCount !== undefined ? `, symbols=${chart.zrStats.symbolGraphicCount}` : ""}, zrTexts=${chart.zrStats.textBoxes.length}${chart.zrStats.renderedAxisTicks?.length ? `, renderedTicks=[${chart.zrStats.renderedAxisTicks.slice(0, 8).join(", ")}]` : ""}`
         : chart.svgStats
           ? `svgGraphics=${chart.svgStats.graphicCount}, svgTexts=${chart.svgStats.textBoxes.length}`
           : chart.canvasStats
@@ -142,15 +186,23 @@ export function buildRenderedEvidenceSummary(
     `Rendered visible text (truncated to 2000 chars): ${trimmedText.slice(0, 2000) || "(empty)"}`,
   );
 
-  if (diagnostics.length > 0) {
-    lines.push(`Automated probe & rule findings (${diagnostics.length}):`);
-    for (const d of diagnostics) {
+  const actionableDiags = diagnostics.filter((d) => d.severity !== "info");
+  const infoDiags = diagnostics.filter((d) => d.severity === "info");
+  if (actionableDiags.length > 0) {
+    lines.push(`Automated probe & rule findings (${actionableDiags.length}):`);
+    for (const d of actionableDiags) {
       lines.push(
         `  - [${d.severity.toUpperCase()}][${d.ruleId}] (${d.dimension}${d.visualTag ? `, tag=${d.visualTag}` : ""}): ${d.message}`,
       );
     }
   } else {
     lines.push(`Automated probe & rule findings: none (all deterministic checks passed).`);
+  }
+  if (infoDiags.length > 0) {
+    lines.push(`Informational notes (non-blocking, verify in context, ${infoDiags.length}):`);
+    for (const d of infoDiags) {
+      lines.push(`  - [INFO][${d.ruleId}] (${d.dimension}): ${d.message}`);
+    }
   }
 
   return lines.join("\n");
@@ -161,104 +213,98 @@ function synthesizeDeterministicScore(
   softDiagnostics: EvalDiagnostic[],
   visualIssues: VisualIssueTag[],
 ): DeterministicAssessment["deterministicScore"] {
-  let component_fit = 3;
-  let data_completeness = 3;
-  let format_quality = 3;
-  let layout_coherence = 3;
+  let data_accuracy = 3;
+  let intent_fulfillment = 3;
+  let visual_layout = 3;
 
   const shortCircuits = hardDiagnostics.map((d) => d.effect?.shortCircuit).filter(Boolean);
 
   if (shortCircuits.includes("crash")) {
     return {
-      component_fit: 0,
-      data_completeness: 0,
-      format_quality: 0,
-      layout_coherence: 0,
+      data_accuracy: 0,
+      intent_fulfillment: 0,
+      visual_layout: 0,
       overall: 0,
-      feedback: `[L1 deterministic] ${hardDiagnostics[0]!.message}`,
+      feedback: hardDiagnostics.map((d) => d.message).join("；"),
     };
   }
 
   if (shortCircuits.includes("missing-data")) {
-    data_completeness = 0;
-    format_quality = 0;
-    component_fit = hardDiagnostics.some((d) => d.dimension === "component_fit") ? 0 : 2;
-    layout_coherence = visualIssues.length > 0 ? 1 : 2;
-    const overall = Math.min(3, Math.max(1, component_fit + layout_coherence - 1));
+    data_accuracy = 0;
+    intent_fulfillment = hardDiagnostics.some((d) => d.dimension === "intent_fulfillment") ? 0 : 1;
+    visual_layout = visualIssues.length > 0 ? 1 : 2;
+    let overall = 1;
+    for (const d of hardDiagnostics) {
+      if (d.effect?.capOverall !== undefined) overall = Math.min(overall, d.effect.capOverall);
+    }
     return {
-      component_fit,
-      data_completeness,
-      format_quality,
-      layout_coherence,
+      data_accuracy,
+      intent_fulfillment,
+      visual_layout,
       overall,
-      feedback: `[L1 deterministic] Missing rendered data / empty state: ${hardDiagnostics.map((d) => d.message).join(" | ")}`,
+      feedback: hardDiagnostics.map((d) => d.message).join("；"),
     };
   }
 
   if (shortCircuits.includes("dirty-chart")) {
     return {
-      component_fit: 2,
-      data_completeness: 1,
-      format_quality: 0,
-      layout_coherence: 2,
-      overall: 3,
-      feedback: `[L1 deterministic] ${hardDiagnostics.map((d) => d.message).join(" | ")}`,
+      data_accuracy: 0,
+      intent_fulfillment: 1,
+      visual_layout: 2,
+      overall: 1,
+      feedback: hardDiagnostics.map((d) => d.message).join("；"),
     };
   }
 
   if (hardDiagnostics.length > 0) {
     for (const d of hardDiagnostics) {
-      if (d.dimension === "component_fit") component_fit = Math.min(component_fit, 1);
-      if (d.dimension === "data_completeness") data_completeness = Math.min(data_completeness, 1);
-      if (d.dimension === "format_quality") format_quality = Math.min(format_quality, 1);
-      if (d.dimension === "layout_coherence") layout_coherence = Math.min(layout_coherence, 1);
+      if (d.dimension === "data_accuracy") data_accuracy = Math.min(data_accuracy, 0);
+      if (d.dimension === "intent_fulfillment") intent_fulfillment = Math.min(intent_fulfillment, 0);
+      if (d.dimension === "visual_layout") visual_layout = Math.min(visual_layout, 0);
     }
-    let overall = 3;
+    let overall = computeWeightedOverall({ data_accuracy, intent_fulfillment, visual_layout });
     for (const d of hardDiagnostics) {
       if (d.effect?.capOverall !== undefined) overall = Math.min(overall, d.effect.capOverall);
       if (d.effect?.capDimensions) {
-        if (d.effect.capDimensions.component_fit !== undefined)
-          component_fit = Math.min(component_fit, d.effect.capDimensions.component_fit);
-        if (d.effect.capDimensions.data_completeness !== undefined)
-          data_completeness = Math.min(data_completeness, d.effect.capDimensions.data_completeness);
-        if (d.effect.capDimensions.format_quality !== undefined)
-          format_quality = Math.min(format_quality, d.effect.capDimensions.format_quality);
-        if (d.effect.capDimensions.layout_coherence !== undefined)
-          layout_coherence = Math.min(layout_coherence, d.effect.capDimensions.layout_coherence);
+        if (d.effect.capDimensions.data_accuracy !== undefined)
+          data_accuracy = Math.min(data_accuracy, d.effect.capDimensions.data_accuracy);
+        if (d.effect.capDimensions.intent_fulfillment !== undefined)
+          intent_fulfillment = Math.min(intent_fulfillment, d.effect.capDimensions.intent_fulfillment);
+        if (d.effect.capDimensions.visual_layout !== undefined)
+          visual_layout = Math.min(visual_layout, d.effect.capDimensions.visual_layout);
       }
     }
     return {
-      component_fit,
-      data_completeness,
-      format_quality,
-      layout_coherence,
+      data_accuracy,
+      intent_fulfillment,
+      visual_layout,
       overall,
-      feedback: `[L1 deterministic] ${hardDiagnostics.map((d) => d.message).join(" | ")}`,
+      feedback: hardDiagnostics.map((d) => d.message).join("；"),
     };
   }
 
   for (const d of softDiagnostics) {
-    if (d.dimension === "component_fit") component_fit = Math.max(1, component_fit - 1);
-    if (d.dimension === "data_completeness") data_completeness = Math.max(1, data_completeness - 1);
-    if (d.dimension === "format_quality") format_quality = Math.max(1, format_quality - 1);
-    if (d.dimension === "layout_coherence") layout_coherence = Math.max(1, layout_coherence - 1);
+    if (d.dimension === "data_accuracy") data_accuracy = Math.max(1, data_accuracy - 1);
+    if (d.dimension === "intent_fulfillment") intent_fulfillment = Math.max(1, intent_fulfillment - 1);
+    if (d.dimension === "visual_layout") visual_layout = Math.max(1, visual_layout - 1);
     if (d.effect?.capDimensions) {
-      if (d.effect.capDimensions.component_fit !== undefined)
-        component_fit = Math.min(component_fit, d.effect.capDimensions.component_fit);
-      if (d.effect.capDimensions.data_completeness !== undefined)
-        data_completeness = Math.min(data_completeness, d.effect.capDimensions.data_completeness);
-      if (d.effect.capDimensions.format_quality !== undefined)
-        format_quality = Math.min(format_quality, d.effect.capDimensions.format_quality);
-      if (d.effect.capDimensions.layout_coherence !== undefined)
-        layout_coherence = Math.min(layout_coherence, d.effect.capDimensions.layout_coherence);
+      if (d.effect.capDimensions.data_accuracy !== undefined)
+        data_accuracy = Math.min(data_accuracy, d.effect.capDimensions.data_accuracy);
+      if (d.effect.capDimensions.intent_fulfillment !== undefined)
+        intent_fulfillment = Math.min(intent_fulfillment, d.effect.capDimensions.intent_fulfillment);
+      if (d.effect.capDimensions.visual_layout !== undefined)
+        visual_layout = Math.min(visual_layout, d.effect.capDimensions.visual_layout);
     }
   }
   if (visualIssues.length > 0) {
-    layout_coherence = Math.min(layout_coherence, 2);
+    visual_layout = Math.min(visual_layout, 2);
   }
 
-  const rawSum = component_fit + data_completeness + format_quality + layout_coherence;
-  let overall = Math.round((rawSum / 12) * 10);
+  let overall = computeWeightedOverall({
+    data_accuracy,
+    intent_fulfillment,
+    visual_layout,
+  });
   for (const d of softDiagnostics) {
     if (d.effect?.capOverall !== undefined) {
       overall = Math.min(overall, d.effect.capOverall);
@@ -267,14 +313,13 @@ function synthesizeDeterministicScore(
 
   const feedback =
     softDiagnostics.length > 0
-      ? `[L1 deterministic] ${softDiagnostics.map((d) => d.message).join(" | ")}`
-      : "[L1 deterministic] Passed all automated DOM, ECharts, geometry, and AVA checks.";
+      ? softDiagnostics.map((d) => d.message).join("；")
+      : "无明显问题";
 
   return {
-    component_fit,
-    data_completeness,
-    format_quality,
-    layout_coherence,
+    data_accuracy,
+    intent_fulfillment,
+    visual_layout,
     overall,
     feedback,
   };
@@ -284,6 +329,7 @@ export function evaluateDeterministic(
   rawCtx: EvalContext,
   options?: {
     customRules?: EvalRule[];
+    enableVlmEscalation?: boolean;
     alwaysEscalateChartsToVlm?: boolean;
     extraRules?: EvalRule[];
     factsBuilder?: (ctx: EvalContext) => RenderedFacts;
@@ -319,7 +365,7 @@ export function evaluateDeterministic(
   const shouldShortCircuit = hardDiagnostics.length > 0;
 
   const escalationReasons: string[] = [];
-  if (!shouldShortCircuit) {
+  if (!shouldShortCircuit && options?.enableVlmEscalation === true) {
     if (visualIssues.length > 0) {
       escalationReasons.push(`soft visual issues: ${visualIssues.join(",")}`);
     }
@@ -341,7 +387,7 @@ export function evaluateDeterministic(
     }
   }
 
-  const shouldEscalateToVlm = !shouldShortCircuit && escalationReasons.length > 0;
+  const shouldEscalateToVlm = !shouldShortCircuit && options?.enableVlmEscalation === true && escalationReasons.length > 0;
   const deterministicScore = synthesizeDeterministicScore(
     hardDiagnostics,
     softDiagnostics,

@@ -24,12 +24,11 @@ describe("makeFailedFixtureScore", () => {
     const score = makeFailedFixtureScore("paginated-list", "/tmp/shot.png", "expected 0 errors but got 5");
     expect(score).toEqual({
       fixtureId: "paginated-list",
-      component_fit: 0,
-      data_completeness: 0,
-      format_quality: 0,
-      layout_coherence: 0,
+      data_accuracy: 0,
+      intent_fulfillment: 0,
+      visual_layout: 0,
       overall: 0,
-      feedback: "[benchmark gate] expected 0 errors but got 5",
+      feedback: "[渲染门禁失败] expected 0 errors but got 5",
       visual_issues: [],
       screenshotPath: "/tmp/shot.png",
       degraded: false,
@@ -38,40 +37,36 @@ describe("makeFailedFixtureScore", () => {
 
   it("falls back to a generic feedback string when no reason is provided", () => {
     const score = makeFailedFixtureScore("schema-x", null, undefined);
-    expect(score.feedback).toBe("[benchmark gate] parse or render failure");
+    expect(score.feedback).toBe("[渲染门禁失败] 解析或渲染失败");
     expect(score.screenshotPath).toBeNull();
   });
 });
 
 describe("buildJudgeSystemPrompt", () => {
-  it("documents visual issue diagnostics and screenshot-based layout penalties", () => {
-    expect(DEFAULT_RUBRIC).toContain("\"visual_issues\"");
-    expect(DEFAULT_RUBRIC).toContain("overlap");
-    expect(DEFAULT_RUBRIC).toContain("clipped");
-    expect(DEFAULT_RUBRIC).toContain("layout_coherence must be 2 or below");
-    expect(DEFAULT_RUBRIC).toContain("cannot receive layout_coherence = 3");
+  it("documents 3 weighted dimensions (50/35/15) and Chinese defects-only feedback", () => {
+    expect(DEFAULT_RUBRIC).toContain("\"data_accuracy\"");
+    expect(DEFAULT_RUBRIC).toContain("\"intent_fulfillment\"");
+    expect(DEFAULT_RUBRIC).toContain("\"visual_layout\"");
+    expect(DEFAULT_RUBRIC).toContain("权重 50%");
+    expect(DEFAULT_RUBRIC).toContain("权重 35%");
+    expect(DEFAULT_RUBRIC).toContain("权重 15%");
+    expect(DEFAULT_RUBRIC).toContain("只直接说明错误点");
+    expect(DEFAULT_RUBRIC).toContain("无明显问题");
   });
 
-  it("penalizes vertical stacking with excessive whitespace and requires specific feedback", () => {
-    expect(DEFAULT_RUBRIC).toContain("vertical stacking");
-    expect(DEFAULT_RUBRIC).toContain("excessive whitespace");
-    expect(DEFAULT_RUBRIC).toContain("poor grouping");
-    expect(DEFAULT_RUBRIC).toContain("overall must be 5 or below");
-    expect(DEFAULT_RUBRIC).toContain("feedback must explicitly mention");
+  it("documents weakness gating, 20-card proliferation, value-unit line breaks, and scrollable tables", () => {
+    expect(DEFAULT_RUBRIC).toContain("短板熔断");
+    expect(DEFAULT_RUBRIC).toContain("20 张 Card");
+    expect(DEFAULT_RUBRIC).toContain("数值与单位发生错行换行");
+    expect(DEFAULT_RUBRIC).toContain("overflow: auto/scroll");
   });
 
-  it("documents component-agnostic missing-data penalties for empty renders", () => {
-    expect(DEFAULT_RUBRIC).toContain("wrong data path");
-    expect(DEFAULT_RUBRIC).toContain("hinted path as required evidence");
-    expect(DEFAULT_RUBRIC).toContain("Do not infer that data was surfaced from DSL intent");
-    expect(DEFAULT_RUBRIC).toContain("renders an empty state");
-    expect(DEFAULT_RUBRIC).toContain("hard missing-data failure");
-    expect(DEFAULT_RUBRIC).toContain("data_completeness must be 0");
-    expect(DEFAULT_RUBRIC).toContain("format_quality must be 0");
-    expect(DEFAULT_RUBRIC).toContain("overall must be 3 or below");
-    expect(DEFAULT_RUBRIC).toContain("Column headers, field labels");
-    expect(DEFAULT_RUBRIC).toContain("component-agnostic");
-    expect(DEFAULT_RUBRIC).toContain("tables, lists, cards, descriptions, charts, dashboards");
+  it("documents hard gate rules for empty states, missing chart graphics, and standard '-' placeholders", () => {
+    expect(DEFAULT_RUBRIC).toContain("红线闸门");
+    expect(DEFAULT_RUBRIC).toContain("No data");
+    expect(DEFAULT_RUBRIC).toContain("标准占位符");
+    expect(DEFAULT_RUBRIC).toContain("柱图 0 柱子");
+    expect(DEFAULT_RUBRIC).toContain("evalHints");
   });
 
   it("appends case-specific hints after the base rubric", () => {
@@ -95,8 +90,7 @@ describe("judge cache", () => {
   });
 
   const okResponse = JSON.stringify({
-    component_fit: 3, data_completeness: 3, format_quality: 3,
-    layout_coherence: 3, overall: 8, feedback: "good",
+    data_accuracy: 3, intent_fulfillment: 3, visual_layout: 3, overall: 10, feedback: "无明显问题",
   });
 
   it("returns cached result on second identical call without invoking runner again", async () => {
@@ -138,12 +132,11 @@ describe("judgeFixture", () => {
 
   it("normalizes visual_issues against the supported allowlist", async () => {
     invokeRunner.mockResolvedValue(`{
-      "component_fit": 3,
-      "data_completeness": 2,
-      "format_quality": 2,
-      "layout_coherence": 1,
-      "overall": 4,
-      "feedback": "Labels overlap in the chart center.",
+      "data_accuracy": 2,
+      "intent_fulfillment": 3,
+      "visual_layout": 1,
+      "overall": 7,
+      "feedback": "图表中心标签重叠",
       "visual_issues": [" overlap ", "bad-tag", "clipped", 42]
     }`);
 
@@ -170,10 +163,9 @@ describe("judgeFixture", () => {
       await new Promise((r) => setTimeout(r, 20));
       active--;
       return JSON.stringify({
-        component_fit: 3,
-        data_completeness: 3,
-        format_quality: 3,
-        layout_coherence: 3,
+        data_accuracy: 3,
+        intent_fulfillment: 3,
+        visual_layout: 3,
         overall: Number(runnerInput.fixtureId.replace("f", "")),
         feedback: runnerInput.fixtureId,
       });
@@ -198,12 +190,11 @@ describe("judgeFixture", () => {
 
   it("defaults visual_issues to an empty array when omitted", async () => {
     invokeRunner.mockResolvedValue(`{
-      "component_fit": 3,
-      "data_completeness": 3,
-      "format_quality": 3,
-      "layout_coherence": 2,
-      "overall": 8,
-      "feedback": "Readable with minor spacing issues."
+      "data_accuracy": 3,
+      "intent_fulfillment": 3,
+      "visual_layout": 2,
+      "overall": 9,
+      "feedback": "卡片间距略不均"
     }`);
 
     const score = await judgeFixture({

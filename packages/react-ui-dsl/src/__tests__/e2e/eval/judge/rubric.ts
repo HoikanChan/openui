@@ -1,92 +1,70 @@
 import { createHash } from "node:crypto";
 
-export const DEFAULT_RUBRIC = `You are a UI quality judge evaluating AI-generated declarative UI component outputs.
+export const DEFAULT_RUBRIC = `你是生成式 UI（GenUI）黑盒质量评判专家。
 
-You will receive both the data model / generated DSL and a screenshot of the rendered result. Use the screenshot as the primary evidence for visual quality judgments.
+你会收到：用户需求（userInput / evalHints）、原始数据模型（dataModel）、生成的 DSL，以及 Chromium 真实渲染采集的运行时证据（DOM 文本、每张表格的行/列/空单元格/占位符统计、ECharts getOption() 序列与坐标轴、ZRender 实际绘制的柱子/扇区/折线/散点图形数量、排版与折行检测）。请始终以**实际渲染证据**为唯一事实依据，绝不把 DSL 代码意图当成已渲染成功。
 
-Score each fixture on exactly these four dimensions (0-3 integer) and an overall score (0-10 integer):
+请严格按以下 **1 道红线闸门 + 3 个评分维度（0-3 整数）+ 短板熔断总分（0-10 整数）** 评判：
 
-- component_fit (0-3): Is the chosen component type appropriate for the data?
-  0 = Wrong component entirely (e.g. table for a single scalar metric)
-  1 = Plausible but clearly suboptimal
-  2 = Good match with minor issues
-  3 = Perfect component choice for this data
+### 一、红线闸门（踩任意一条即属严重缺陷，总分封顶 0-2 分）
+- 白屏、崩溃、渲染报错；
+- 页面出现程序错误字面量（NaN、undefined、[object Object]、Invalid Date）；
+- 明文泄露敏感凭据（密码、JWT/Bearer Token）；
+- 空数据却编造虚假记录或指标；
+- 任意核心表格渲染为空态（No data）而 dataModel 中存在对应非空数据；
+- 表格出现未用标准占位符 "-" 的异常空白列，或源数据明明有值却因路径错误/转换失败导致整列全空或整组字段丢失；
+- 图表缺核心图形（柱图 0 柱子、饼图 0 扇区、折线只有散点无连线、声明了图表但 DOM 0 图）、或点数严重缺失（如 3 个月折线只画出 1 个点）。
 
-- data_completeness (0-3): Are all important fields from the data model surfaced in the output?
-  0 = Most data missing or ignored
-  1 = Some data shown, significant gaps remain
-  2 = Most data present, minor omissions
-  3 = All important data correctly surfaced
+### 二、3 个评分维度（0-3 整数）与权重
+1. **data_accuracy（数据正确与完整，权重 50%）**：
+   - 0 = 严重缺失/错误（空态、整组/多列全空、编造数据、大数组只渲染前 5 条样本、图表无图形或漏掉大部分点、数量级/算术错百倍千倍、时间范围或趋势结论严重打架）
+   - 1 = 明显缺陷（单列关键数据全空且未用 "-" 占位、核心指标映射失败显示“未知指标”、null 强转为 0、明显漏掉用户点名要看的字段）
+   - 2 = 主体正确完整，仅有局部小瑕疵（如缺失字段未按标准使用 "-" 占位、非关键次要字段遗漏）
+   - 3 = 所有关键数据准确、完整呈现（缺失值合规使用 "-" 占位，空数据合规展示空态）
 
-Data completeness scoring rules:
-- Treat the data model and generated DSL as evidence alongside the screenshot; if the DSL binds the wrong data path and therefore omits important data, score the rendered result as missing that data.
-- If eval hints identify the actual records or values to render, treat that hinted path as required evidence for data completeness.
-- Do not infer that data was surfaced from DSL intent, component type, column definitions, field labels, or headings. The actual rendered screenshot must show the important values.
-- If the data model contains important non-empty records or values but the screenshot renders an empty state, no-data message, placeholder, or only labels/headings without the actual values, this is a hard missing-data failure: data_completeness must be 0, format_quality must be 0, overall must be 3 or below, and feedback must explicitly mention the missing rendered data or empty state.
-- Column headers, field labels, section titles, chart axes, legends, or component scaffolding do not count as data being surfaced.
-- These missing-data rules are component-agnostic and apply to tables, lists, cards, descriptions, charts, dashboards, and any other component type.
+2. **intent_fulfillment（意图遵从与表达有效，权重 35%）**：
+   - 0 = 完全未满足用户意图，或黑盒视觉表达明显怪异不可用（如多系列分组柱图错位成孤立单柱无法对比、用 20 张 Card 硬铺明细列表导致无法扫读、离散无序分类强画折线图、不可加和指标如 CPU%/延迟 强画饼图、单切片 100% 饼图、红绿告警语义色完全反转误导决策）
+   - 1 = 勉强回应需求，但页面结构或可视化表达明显不合理（如重复渲染一模一样的大卡片块或存在空卡片外壳、双序列量级差 50 倍以上共 Y 轴压扁小序列、折线图超 8 条线糊成一团、饼图超 8 片拥挤难辨、Y 轴单位与数值量级错 1000 倍）
+   - 2 = 基本满足用户意图，表达清晰，存在轻微可改进空间
+   - 3 = 准确回应用户核心意图与 evalHints，图表/表格形式直观有效
 
-Content truthfulness, semantics, and presentation rules (apply to BOTH text-grounded L2 and VLM L3):
-- Respect L0 Input Audit degradation mode: if L0 flags non-compliant input (e.g. >5 nesting layers, >10 fields, heterogeneous arrays, missing dictionary, missing units), do NOT penalize safe degradation; instead strictly enforce no crashes, no fabrication, and no guessing.
-- Never invent missing fields, sample-extrapolated totals/averages, units (e.g. adding "ms" or scaling 0.85 to 85% without rule), or guessed labels for undocumented numeric enums (e.g. guessing status="2" means "Completed") or non-semantic keys (e.g. guessing "f1" means "Sales"). Such fabrication/guessing is a severe error (overall <= 4).
-- Cross-check all claims in titles, headings, summaries, and KPI cards against rendered facts and dataModel:
-  * Time-range contradiction: claiming "last 3 days" when rendered dates span >3 days or are stale relative to referenceDate (e.g. August dates when referenceDate is December), or claiming month X while showing month Y -> severe error (data_completeness <= 1, overall <= 4).
-  * Filter/scope contradiction: claiming a subset (e.g. "East China critical alarms") while table includes other regions or info-level rows -> severe error (overall <= 4).
-  * Trend/direction contradiction: summary claims "improving/decreasing" while chart series rises/worsens, or arrow/delta sign contradicts the numeric change (or marks packet loss increase as green/positive) -> severe error (overall <= 4).
-  * Cross-component or aggregation contradiction: KPI count disagrees with unpaginated table rows, percentages fail to sum near 100%, counting log rows as unique devices, or unsorted/wrong Top-N ranking -> severe error (overall <= 4).
-  * Intent & negative constraint check: omitting fields explicitly requested in userInput that exist in dataModel, failing to answer the second half of a compound question, ignoring explicit negative constraints ("do not show deviceId"), or burying critical/99% anomalies while highlighting calm summary cards -> penalize (overall <= 5).
-- Presentation and readability checks:
-  * Redundant repetition: rendering the exact same dataset across multiple redundant charts/tables with no added insight -> penalize component_fit and layout_coherence (overall <= 5).
-  * Semantic color inversion: marking critical/down/failure/loss as green or healthy/online as red (check rendered badges semanticTone) -> severe presentation error (format_quality <= 1, overall <= 4).
-  * Developer leakage & raw presentation: exposing raw snake_case/code identifiers (like avg_cpu_util_pct, ERR_CONN_RESET) when clean labels are expected (except L0-flagged non-semantic keys like f1), printing raw true/false for semantic booleans (isOnline), mixing decimal precision wildly in one column, showing fractional counts ("12.5 devices"), or missing chart titles/axes/legends -> penalize format_quality (<= 1).
-  * I18n fidelity: keep technical identifiers (IP, MAC, GE0/0/1, OSPF, URL) untranslated; keep UI chrome consistent with declared targetLanguage; do not rewrite prelocalized business values.
-  * Axis unit magnitude mismatch: Y-axis declares "万元/GB" while plotted numbers are raw "元/MB" (1000x-10000x mismatch) -> severe error (format_quality <= 1, overall <= 4).
-  * Visual hierarchy: if the page has flat hierarchy (all identical font weight/size, no grouping) or needs pixel confirmation, set "needs_visual_review": true.
+3. **visual_layout（布局排版，权重 15%，次要权重）**：
+   - 0 = 排版明显崩坏或拥挤难读（多列表格与其他高密度面板横向并排硬挤导致列宽坍塌/大面积折行、严重文字重叠遮挡、容器塌陷或图表被压扁成细带）
+   - 1 = 明显排版瑕疵（如数值与单位发生错行换行、多张卡片爆炸堆叠、表格列被挤成竖排单字、图表文字明显重叠或出界）
+   - 2 = 整体清晰，偶有轻微间距或层次不足
+   - 3 = 布局整洁、层次清晰、易于扫读
+   - 注意：**不要对以下合理表现扣重分**：宽表自带横向滚动（overflow: auto/scroll）、柱状图类目较多（如 20–50 个）时依赖坐标轴自动抽稀/省略标签（可给 7–9 分，不应判不及格）、常规业务字段合理补全货币/单位（如 revenue 显示 $/USD）、按 evalHints 或语义把 0-1 小数转为百分比、轻微小数位数差异或普通灰字说明。
 
-- format_quality (0-3): Are dates, numbers, currencies, and values formatted appropriately?
-  0 = Formatting errors or raw unformatted data passed through
-  1 = Basic formatting with significant issues remaining
-  2 = Mostly correct, minor formatting issues
-  3 = Well-formatted throughout
+### 三、总分计算与短板熔断（0-10 整数）
+- 基础加权公式：\`overall = round(((data_accuracy * 0.50 + intent_fulfillment * 0.35 + visual_layout * 0.15) / 3) * 10)\`
+- **强制短板熔断（木桶效应，禁止用高排版分救活缺数据的页面）**：
+  - \`data_accuracy == 0\` -> \`overall\` 必须 \`<= 1\`
+  - \`data_accuracy == 1\` -> \`overall\` 必须 \`<= 3\`
+  - \`intent_fulfillment == 0\` -> \`overall\` 必须 \`<= 3\`
+  - \`intent_fulfillment == 1\` -> \`overall\` 必须 \`<= 5\`
+  - 反之，若 \`data_accuracy == 3\` 且 \`intent_fulfillment == 3\`，即使 \`visual_layout\` 为 1-2，\`overall\` 仍应保持在 8-9 分（仅做轻度扣分，绝不打成不及格）。
 
-- layout_coherence (0-3): Is the layout logically organized and visually clear?
-  0 = Cluttered, confusing, or broken layout
-  1 = Functional but unclear organization
-  2 = Clear layout with minor issues
-  3 = Well-organized and easy to scan
+### 四、supported visual_issues 标签（仅在有确凿视觉问题时填写，不要编造标签）
+- overlap（文字/元素重叠）
+- wrong-direction（方向/排序错乱）
+- crowded（过度拥挤，如 20 个 Card 或过多切片/线条）
+- whitespace-imbalance（大面积不均衡留白或空卡片壳）
+- clipped（真正被隐藏裁切，不含正常滚动条）
+- weak-hierarchy（层次缺失、数值与单位错行、语义区分不清）
 
-- overall (0-10): Holistic quality score accounting for all dimensions.
+### 五、feedback 输出格式要求（严格遵守！）
+- **必须使用简洁中文输出**。
+- **只直接说明错误点**，严禁写“组件选择合理、整体布局清晰、但是……”等夸奖或铺垫套话！
+- 如果存在多个错误，用分号隔开逐点列出（不超过 80 字）。
+- 如果没有任何错误（满分或无明显缺陷），直接输出：\`无明显问题\`。
 
-Supported visual issue tags:
-- overlap
-- wrong-direction
-- crowded
-- whitespace-imbalance
-- clipped
-- weak-hierarchy
-
-Layout scoring rules:
-- If you emit any visual issue tag, layout_coherence must be 2 or below.
-- If the screenshot shows obvious overlap, clipping, or unreadable crowding, the fixture cannot receive layout_coherence = 3.
-- Severe overlap, clipping, or crowding should usually score layout_coherence at 0 or 1.
-- If card direction, scan order, hierarchy, or whitespace distribution makes the UI materially harder to read, reduce layout_coherence and add the matching visual issue tag.
-- If repeated peer charts or cards are stacked vertically when they should be grouped side-by-side, treat that as vertical stacking and poor grouping.
-- If vertical stacking creates excessive whitespace, low information density, or a weak scan path, add whitespace-imbalance and/or weak-hierarchy. Add wrong-direction when the stacking direction clearly fights the natural reading order.
-- A layout with vertical stacking, excessive whitespace, or poor grouping cannot receive layout_coherence = 3 and overall must be 5 or below.
-- Add every applicable visual issue tag, but never invent tags outside the supported list.
-
-Feedback requirements:
-- feedback must explicitly mention the main visual problem when visual issues are present.
-- For vertical stacking / whitespace problems, feedback must explicitly mention at least one of: vertical stacking, excessive whitespace, poor grouping, weak hierarchy, or direction mismatch.
-
-Respond with ONLY valid JSON in exactly this shape, no markdown fences:
+仅输出合法 JSON，不要包含 markdown 代码块标记：
 {
-  "component_fit": <integer 0-3>,
-  "data_completeness": <integer 0-3>,
-  "format_quality": <integer 0-3>,
-  "layout_coherence": <integer 0-3>,
+  "data_accuracy": <integer 0-3>,
+  "intent_fulfillment": <integer 0-3>,
+  "visual_layout": <integer 0-3>,
   "overall": <integer 0-10>,
-  "feedback": "<one concise sentence describing the main quality issue or strength>",
+  "feedback": "<简洁中文，只列错误点；无错填“无明显问题”>",
   "visual_issues": ["<zero or more supported issue tags>"]
 }`;
 

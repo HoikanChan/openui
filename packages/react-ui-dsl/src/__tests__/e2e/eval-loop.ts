@@ -408,6 +408,8 @@ async function runJudgePhase(
     screenshotPath: string | null;
     probe?: ProbeSnapshot | null;
     evalHints?: string[];
+    userInput?: string;
+    referenceDate?: string;
   }[] = [];
   const failedScores: JudgeScore[] = [];
 
@@ -426,6 +428,8 @@ async function runJudgePhase(
       screenshotPath: r.screenshotPath,
       probe: r.probe ?? null,
       evalHints: entry.evalHints,
+      userInput: entry.prompt,
+      referenceDate: process.env["EVAL_REFERENCE_DATE"],
     });
   }
 
@@ -895,6 +899,8 @@ async function cmdJudge(argv: string[]): Promise<void> {
     screenshotPath: string | null;
     probe?: ProbeSnapshot | null;
     evalHints?: string[];
+    userInput?: string;
+    referenceDate?: string;
   }[] = [];
   const failedScores: JudgeScore[] = [];
 
@@ -913,6 +919,8 @@ async function cmdJudge(argv: string[]): Promise<void> {
       screenshotPath: r.screenshotPath,
       probe: r.probe ?? null,
       evalHints: entry.evalHints,
+      userInput: entry.prompt,
+      referenceDate: process.env["EVAL_REFERENCE_DATE"],
     });
   }
 

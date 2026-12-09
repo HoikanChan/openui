@@ -33,6 +33,7 @@ export {
   buildRenderedEvidenceSummary,
   collectRenderedSurfaceCorpus,
   computeDataCoverage,
+  computeWeightedOverall,
   CONTENT_AND_I18N_RULES,
   DATA_FIDELITY_RULES,
   DEFAULT_RULES,
@@ -82,11 +83,18 @@ function hashProbe(probe: ProbeSnapshot | null | undefined): string {
 
 export async function judgeFixture(input: JudgeInput): Promise<JudgeScore> {
   const mode = resolveJudgeMode(input.mode);
+  const enableVlmEscalation = process.env["EVAL_ENABLE_VLM_ESCALATION"] === "1";
   const systemPrompt = buildJudgeSystemPrompt(input.rubricOverride, input.evalHints);
   const runnerType = resolveRunnerType();
   const vlmModel = resolveModel(runnerType);
   const textModel = resolveTextModel(runnerType);
-  const judgeModelKey = mode === "deterministic-only" ? "deterministic-v1" : `${textModel}|${vlmModel}`;
+  const usesVlm = mode === "vlm-only" || (mode === "tiered" && enableVlmEscalation);
+  const judgeModelKey =
+    mode === "deterministic-only"
+      ? "deterministic-v3"
+      : usesVlm
+        ? `${textModel}|${vlmModel}|v3`
+        : `${textModel}|no-vlm-v3`;
   const bypassCache = process.env["EVAL_NO_CACHE"] === "1";
 
   const customRuleSig = input.customRules?.length
@@ -103,7 +111,7 @@ export async function judgeFixture(input: JudgeInput): Promise<JudgeScore> {
   const cacheKey = computeJudgeCacheKey({
     dsl: input.dsl,
     userText: buildGroundedUserText(input, null),
-    screenshotPath: mode === "deterministic-only" ? null : input.screenshotPath,
+    screenshotPath: usesVlm ? input.screenshotPath : null,
     rubricText: systemPrompt,
     judgeModel: `${judgeModelKey}${customRuleSig}`,
     mode,
@@ -163,7 +171,8 @@ export async function judgeFixture(input: JudgeInput): Promise<JudgeScore> {
       textAdapter,
       vlmAdapter,
       customRules: input.customRules,
-      alwaysEscalateChartsToVlm: process.env["EVAL_ALWAYS_ESCALATE_CHARTS"] === "1",
+      enableVlmEscalation,
+      alwaysEscalateChartsToVlm: enableVlmEscalation && process.env["EVAL_ALWAYS_ESCALATE_CHARTS"] === "1",
     },
   );
 
@@ -239,15 +248,14 @@ export function makeFailedFixtureScore(
   screenshotPath: string | null,
   failureReason: string | undefined,
 ): JudgeScore {
-  const reason = failureReason?.trim() ? failureReason.trim() : "parse or render failure";
+  const reason = failureReason?.trim() ? failureReason.trim() : "解析或渲染失败";
   return {
     fixtureId,
-    component_fit: 0,
-    data_completeness: 0,
-    format_quality: 0,
-    layout_coherence: 0,
+    data_accuracy: 0,
+    intent_fulfillment: 0,
+    visual_layout: 0,
     overall: 0,
-    feedback: `[benchmark gate] ${reason}`,
+    feedback: `[渲染门禁失败] ${reason}`,
     visual_issues: [],
     screenshotPath,
     degraded: false,

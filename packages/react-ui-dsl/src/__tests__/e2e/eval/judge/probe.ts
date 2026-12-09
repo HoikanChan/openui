@@ -72,6 +72,7 @@ const BROWSER_PROBE_FN = new Function(
     .filter(Boolean);
 
   let dataRowCount = 0;
+  const tableInstances = [];
   const tableColumns = [];
   const squishedTableColumns = [];
   function measureTextLines(cell) {
@@ -120,11 +121,23 @@ const BROWSER_PROBE_FN = new Function(
       return txt.length > 0 && !/^(no data|暂无数据|empty)$/i.test(txt);
     });
     dataRowCount += rows.length;
+    const tblEmptyNode = bodyTable.querySelector(".ant-empty, .ant-table-placeholder, [data-empty='true']");
+    const tblEmptyText = tblEmptyNode ? (tblEmptyNode.textContent || "").trim() : "";
+    const tblHasEmpty = rows.length === 0 && (Boolean(tblEmptyNode) || /no data|暂无数据|empty/i.test((bodyTable.textContent || "").trim()));
+    tableInstances.push({
+      index: tableInstances.length,
+      dataRowCount: rows.length,
+      hasEmptyState: tblHasEmpty,
+      emptyStateText: tblEmptyText || undefined,
+      headers: thEls.map(function (h) { return (h.textContent || "").trim(); }).filter(Boolean)
+    });
     for (let ci = 0; ci < thEls.length && tableColumns.length < 30; ci++) {
       const th = thEls[ci];
       const header = (th.textContent || "").trim();
       const thRect = th.getBoundingClientRect();
       let nonEmptyCount = 0;
+      let placeholderCount = 0;
+      let blankCount = 0;
       let totalCells = 0;
       let lineSum = 0;
       let maxCellLen = 0;
@@ -136,7 +149,11 @@ const BROWSER_PROBE_FN = new Function(
         totalCells++;
         const cellText = (td.textContent || "").trim();
         if (cellText.length > maxCellLen) maxCellLen = cellText.length;
-        if (cellText && cellText !== "-" && cellText !== "--" && cellText !== "—") {
+        if (!cellText) {
+          blankCount++;
+        } else if (cellText === "-" || cellText === "--" || cellText === "—" || cellText === "–" || /^N\\/A$/i.test(cellText)) {
+          placeholderCount++;
+        } else {
           nonEmptyCount++;
         }
         if (sampleValues.length < 8 && cellText) sampleValues.push(cellText.slice(0, 60));
@@ -148,13 +165,15 @@ const BROWSER_PROBE_FN = new Function(
       tableColumns.push({
         header: header,
         nonEmptyCount: nonEmptyCount,
+        placeholderCount: placeholderCount,
+        blankCount: blankCount,
         totalCells: totalCells,
         widthPx: Number(thRect.width.toFixed(1)),
         textAligns: aligns,
         sampleValues: sampleValues
       });
       const avgLines = totalCells > 0 ? lineSum / totalCells : 1;
-      if (header && thRect.width > 0 && thRect.width < 42 && avgLines >= 3 && maxCellLen >= 3) {
+      if (header && thRect.width > 0 && thRect.width < 56 && avgLines >= 2.5 && maxCellLen >= 3) {
         squishedTableColumns.push({
           header: header,
           widthPx: Number(thRect.width.toFixed(1)),
@@ -219,13 +238,28 @@ const BROWSER_PROBE_FN = new Function(
   function resolveEffectiveBg(node) {
     let cur = node;
     let steps = 0;
+    const layers = [];
     while (cur && cur instanceof HTMLElement && steps < 12) {
       const bg = parseRgb(window.getComputedStyle(cur).backgroundColor);
-      if (bg && bg.a >= 0.85) return { rgb: bg, raw: window.getComputedStyle(cur).backgroundColor };
+      if (bg && bg.a > 0.01) {
+        layers.push(bg);
+        if (bg.a >= 0.98) break;
+      }
       cur = cur.parentElement;
       steps++;
     }
-    return { rgb: { r: 255, g: 255, b: 255, a: 1 }, raw: "rgb(255, 255, 255)" };
+    let acc = { r: 255, g: 255, b: 255, a: 1 };
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const top = layers[i];
+      const a = Math.max(0, Math.min(1, top.a));
+      acc = {
+        r: Math.round(top.r * a + acc.r * (1 - a)),
+        g: Math.round(top.g * a + acc.g * (1 - a)),
+        b: Math.round(top.b * a + acc.b * (1 - a)),
+        a: 1
+      };
+    }
+    return { rgb: acc, raw: "rgb(" + acc.r + ", " + acc.g + ", " + acc.b + ")" };
   }
   function resolveEffectiveOpacity(node) {
     let cur = node;
@@ -278,58 +312,136 @@ const BROWSER_PROBE_FN = new Function(
         }
       }
       if (lowContrastSamples.length < 10) {
-        const fg = parseRgb(st.color);
-        const effBg = resolveEffectiveBg(el);
-        const effOpacity = resolveEffectiveOpacity(el);
-        if (fg) {
-          const alpha = Math.max(0, Math.min(1, fg.a * effOpacity));
-          const blended = {
-            r: Math.round(fg.r * alpha + effBg.rgb.r * (1 - alpha)),
-            g: Math.round(fg.g * alpha + effBg.rgb.g * (1 - alpha)),
-            b: Math.round(fg.b * alpha + effBg.rgb.b * (1 - alpha)),
-            a: 1
-          };
-          const l1 = Math.max(relLum(blended), relLum(effBg.rgb));
-          const l2 = Math.min(relLum(blended), relLum(effBg.rgb));
-          const ratio = Number(((l1 + 0.05) / (l2 + 0.05)).toFixed(2));
-          if (ratio < 3.0) {
-            lowContrastSamples.push({
-              text: txt.slice(0, 40),
-              contrastRatio: ratio,
-              color: effOpacity < 0.99 ? st.color + " (opacity=" + effOpacity.toFixed(2) + ")" : st.color,
-              backgroundColor: effBg.raw
-            });
+        const fsPx = parseFloat(st.fontSize) || 14;
+        const clsStr = String(el.className || "");
+        const isMutedOrAuxiliary =
+          fsPx < 12 ||
+          /placeholder|secondary|disabled|sorter|icon|caption|hint|muted/i.test(clsStr) ||
+          Boolean(el.closest("[disabled], .ant-typography-secondary, .ant-table-column-sorter, .ant-empty"));
+        if (!isMutedOrAuxiliary) {
+          const fg = parseRgb(st.color);
+          const effBg = resolveEffectiveBg(el);
+          const effOpacity = resolveEffectiveOpacity(el);
+          if (fg) {
+            const alpha = Math.max(0, Math.min(1, fg.a * effOpacity));
+            const blended = {
+              r: Math.round(fg.r * alpha + effBg.rgb.r * (1 - alpha)),
+              g: Math.round(fg.g * alpha + effBg.rgb.g * (1 - alpha)),
+              b: Math.round(fg.b * alpha + effBg.rgb.b * (1 - alpha)),
+              a: 1
+            };
+            const l1 = Math.max(relLum(blended), relLum(effBg.rgb));
+            const l2 = Math.min(relLum(blended), relLum(effBg.rgb));
+            const ratio = Number(((l1 + 0.05) / (l2 + 0.05)).toFixed(2));
+            if (ratio < 2.5) {
+              lowContrastSamples.push({
+                text: txt.slice(0, 40),
+                contrastRatio: ratio,
+                color: effOpacity < 0.99 ? st.color + " (opacity=" + effOpacity.toFixed(2) + ")" : st.color,
+                backgroundColor: effBg.raw
+              });
+            }
           }
         }
       }
     }
   }
 
-  // Layout anomalies (G25, G28, G30, boundary)
+  // Layout anomalies (G25, G28, G30, card proliferation, value-unit line break, boundary)
   let emptyCardShellCount = 0;
   const overloadedCardFieldCounts = [];
   const cardTexts = {};
   const duplicateBlockTexts = [];
-  const cardNodes = Array.from(root.querySelectorAll(".ant-card, [class*='card']")).filter(function (cn) {
-    // Skip inner wrapper elements like .ant-card-body inside an already matched card
-    return !(cn.parentElement && cn.parentElement.closest(".ant-card, [class*='card']"));
-  }).slice(0, 40);
-  for (let ci = 0; ci < cardNodes.length; ci++) {
-    const cn = cardNodes[ci];
+  const allCardCandidates = Array.from(root.querySelectorAll(".ant-card, [class*='variantCard'], [class*='card' i]")).filter(function (cn) {
+    const cls = String(cn.className || "");
+    if (/card-body|card-head|card-extra|card-meta|card-actions|cardHeader|entry-card/i.test(cls)) return false;
+    // Skip nested card wrappers inside an already matched outer card
+    const parentCard = cn.parentElement ? cn.parentElement.closest(".ant-card, [class*='variantCard']") : null;
+    return !parentCard;
+  });
+  let cardCount = 0;
+  for (let ci = 0; ci < allCardCandidates.length; ci++) {
+    const cn = allCardCandidates[ci];
     const cr = cn.getBoundingClientRect();
     if (cr.width < 40 || cr.height < 30) continue;
-    const ct = (cn.innerText || "").trim();
-    const hasVisual = Boolean(cn.querySelector("canvas, svg, img, table"));
-    if (!ct && !hasVisual) {
-      emptyCardShellCount++;
-    } else if (ct.length >= 25) {
-      cardTexts[ct] = (cardTexts[ct] || 0) + 1;
-      if (cardTexts[ct] === 2 && duplicateBlockTexts.length < 5) {
-        duplicateBlockTexts.push(ct.slice(0, 80));
+    cardCount++;
+    if (ci < 60) {
+      const ct = (cn.innerText || "").trim();
+      const hasVisual = Boolean(cn.querySelector("canvas, svg, img, table"));
+      if (!ct && !hasVisual) {
+        emptyCardShellCount++;
+      } else if (ct.length >= 25) {
+        cardTexts[ct] = (cardTexts[ct] || 0) + 1;
+        if (cardTexts[ct] === 2 && duplicateBlockTexts.length < 5) {
+          duplicateBlockTexts.push(ct.slice(0, 80));
+        }
+      }
+      const kvCount = cn.querySelectorAll(".ant-descriptions-item, tr, [class*='stat'], [class*='metric']").length;
+      if (kvCount > 10) overloadedCardFieldCounts.push(kvCount);
+    }
+  }
+  const cardNodes = allCardCandidates.slice(0, 40);
+
+  // Detect value + unit split across different visual lines (e.g. "1,250" on line 1, "Mbps" or "%" wrapped to line 2)
+  const splitValueUnits = [];
+  const VALUE_UNIT_INLINE_RE = /^([+-]?\\d[\\d,]*(?:\\.\\d+)?)\\s*(%|ms|s|sec|min|h|B|KB|MB|GB|TB|PB|bps|Kbps|Mbps|Gbps|Tbps|dBm|dB|Hz|MHz|GHz|W|kW|°C|℃|元|万元|亿元|USD|CNY|EUR|台|条|个|次|人|天|小时|分钟|秒|\\/s)$/i;
+  const PURE_NUM_RE = /^[+-]?\\d[\\d,]*(?:\\.\\d+)?$/;
+  const PURE_UNIT_RE = /^(%|ms|s|sec|min|h|B|KB|MB|GB|TB|PB|bps|Kbps|Mbps|Gbps|Tbps|dBm|dB|Hz|MHz|GHz|W|kW|°C|℃|元|万元|亿元|USD|CNY|EUR|台|条|个|次|人|天|小时|分钟|秒|\\/s)$/i;
+  const vuCandidates = Array.from(root.querySelectorAll("span, p, td, div, strong, b, h1, h2, h3, h4")).slice(0, 320);
+  for (let vi = 0; vi < vuCandidates.length && splitValueUnits.length < 10; vi++) {
+    const el = vuCandidates[vi];
+    if (!(el instanceof HTMLElement) || el.closest("svg")) continue;
+    const rawTxt = (el.innerText || "").trim();
+    if (!rawTxt || rawTxt.length > 32) continue;
+    // Case 1: single text node containing "value unit" wrapped onto 2 visual lines
+    if (el.children.length === 0 && el.firstChild && el.firstChild.nodeType === 3) {
+      const m = rawTxt.replace(/\\s+/g, " ").match(VALUE_UNIT_INLINE_RE);
+      if (m) {
+        try {
+          const textNode = el.firstChild;
+          const nodeVal = textNode.nodeValue || "";
+          const numIdx = nodeVal.indexOf(m[1]);
+          const unitIdx = numIdx >= 0 ? nodeVal.indexOf(m[2], numIdx + m[1].length) : -1;
+          if (numIdx >= 0 && unitIdx > numIdx) {
+            const rNum = document.createRange();
+            rNum.setStart(textNode, numIdx);
+            rNum.setEnd(textNode, numIdx + m[1].length);
+            const rUnit = document.createRange();
+            rUnit.setStart(textNode, unitIdx);
+            rUnit.setEnd(textNode, unitIdx + m[2].length);
+            const bNum = rNum.getBoundingClientRect();
+            const bUnit = rUnit.getBoundingClientRect();
+            if (bNum.width > 0 && bUnit.width > 0 && bUnit.top - bNum.top >= 8) {
+              splitValueUnits.push({
+                text: rawTxt.replace(/\\s+/g, " "),
+                valuePart: m[1],
+                unitPart: m[2],
+                deltaY: Math.round(bUnit.top - bNum.top)
+              });
+            }
+          }
+        } catch (_e) {}
+      }
+    } else if (el.children.length === 2) {
+      // Case 2: two adjacent child elements where child 0 is pure number and child 1 is pure unit on a lower line
+      const c0 = el.children[0];
+      const c1 = el.children[1];
+      const t0 = (c0.textContent || "").trim();
+      const t1 = (c1.textContent || "").trim();
+      if (PURE_NUM_RE.test(t0) && PURE_UNIT_RE.test(t1)) {
+        const b0 = c0.getBoundingClientRect();
+        const b1 = c1.getBoundingClientRect();
+        const dy = b1.top - b0.top;
+        if (b0.width > 0 && b1.width > 0 && dy >= Math.max(10, b0.height * 0.6) && b1.top >= b0.bottom - 4) {
+          splitValueUnits.push({
+            text: t0 + " " + t1,
+            valuePart: t0,
+            unitPart: t1,
+            deltaY: Math.round(dy)
+          });
+        }
       }
     }
-    const kvCount = cn.querySelectorAll(".ant-descriptions-item, tr, [class*='stat'], [class*='metric']").length;
-    if (kvCount > 10) overloadedCardFieldCounts.push(kvCount);
   }
   const actionButtonTexts = Array.from(root.querySelectorAll("button"))
     .map(function (b) { return (b.textContent || "").trim(); })
@@ -399,13 +511,65 @@ const BROWSER_PROBE_FN = new Function(
       flatTypography = true;
     }
   }
+  // Detect multi-column tables (>=4 cols) squeezed side-by-side in a horizontal row with sibling panels
+  const squeezedSideBySideTables = [];
+  if (rootRect.width >= 600) {
+    for (let ti = 0; ti < tables.length; ti++) {
+      const tbl = tables[ti];
+      if (consumedBodyTables.has(tbl)) continue;
+      const colCount = tbl.querySelectorAll("thead th").length;
+      if (colCount < 4) continue;
+      const tblRect = tbl.getBoundingClientRect();
+      if (tblRect.width <= 0 || tblRect.width >= rootRect.width * 0.72) continue;
+      let cur = tbl.parentElement;
+      let depth = 0;
+      let foundSideBySide = false;
+      while (cur && cur !== root && depth < 8) {
+        const parent = cur.parentElement;
+        if (parent) {
+          const pStyle = window.getComputedStyle(parent);
+          const isHorizFlex = pStyle.display === "flex" && pStyle.flexDirection.indexOf("row") === 0;
+          const isGrid = pStyle.display === "grid" || (parent.className || "").indexOf("ant-row") >= 0;
+          if (isHorizFlex || isGrid) {
+            const sibs = Array.from(parent.children).filter(function (ch) {
+              const r = ch.getBoundingClientRect();
+              return r.width >= 120 && r.height >= 60;
+            });
+            if (sibs.length >= 2) {
+              const curRect = cur.getBoundingClientRect();
+              const sameRowSibs = sibs.filter(function (ch) {
+                const r = ch.getBoundingClientRect();
+                return Math.abs(r.top - curRect.top) <= 60;
+              });
+              if (sameRowSibs.length >= 2) {
+                squeezedSideBySideTables.push({
+                  columnCount: colCount,
+                  widthPx: Math.round(tblRect.width),
+                  rootWidthPx: Math.round(rootRect.width),
+                  siblingCount: sameRowSibs.length
+                });
+                foundSideBySide = true;
+                break;
+              }
+            }
+          }
+        }
+        cur = parent;
+        depth++;
+      }
+      if (foundSideBySide && squeezedSideBySideTables.length >= 5) break;
+    }
+  }
   const layoutAnomalies = {
+    cardCount: cardCount,
     orphanGridRows: orphanGridRows,
     maxSiblingHeightRatio: maxSiblingHeightRatio,
     emptyCardShellCount: emptyCardShellCount,
     duplicateBlockTexts: duplicateBlockTexts,
     overloadedCardFieldCounts: overloadedCardFieldCounts,
     squishedTableColumns: squishedTableColumns,
+    squeezedSideBySideTables: squeezedSideBySideTables,
+    splitValueUnits: splitValueUnits,
     unregisteredFragments: unregisteredFragments,
     actionButtonTexts: actionButtonTexts,
     flatTypography: flatTypography
@@ -430,6 +594,11 @@ const BROWSER_PROBE_FN = new Function(
   const interactiveControlCount = root.querySelectorAll(
     "input, select, textarea, button, .ant-select, .ant-input, .ant-picker"
   ).length;
+  const largeSvgCount = Array.from(root.querySelectorAll("svg")).filter(function (svg) {
+    if (svg.closest(".anticon, [_echarts_instance_]")) return false;
+    const sr = svg.getBoundingClientRect();
+    return sr.width >= 48 && sr.height >= 24;
+  }).length;
 
   const horizontalOverflows = [];
   const overflowCandidates = [root].concat(Array.from(root.querySelectorAll("*")).slice(0, 400));
@@ -439,13 +608,12 @@ const BROWSER_PROBE_FN = new Function(
     const style = window.getComputedStyle(el);
     // Intentional single-line ellipsis truncation is tracked separately by truncatedTexts
     if (style.textOverflow === "ellipsis") continue;
+    // Scrollable containers (overflowX: auto/scroll, e.g. wide tables) are intentionally scrollable, not hard clipped
     const isClippedOverflow =
       style.overflowX === "hidden" ||
-      style.overflowX === "clip" ||
-      style.overflowX === "auto" ||
-      style.overflowX === "scroll";
+      style.overflowX === "clip";
     const diff = el.scrollWidth - el.clientWidth;
-    if (el.clientWidth > 30 && diff >= 12 && isClippedOverflow) {
+    if (el.clientWidth > 30 && diff >= 16 && isClippedOverflow) {
       if (el.clientHeight < 12) continue;
       horizontalOverflows.push({
         tag: el.tagName.toLowerCase(),
@@ -716,6 +884,8 @@ const BROWSER_PROBE_FN = new Function(
         let dataGraphicCount = 0;
         let lineGraphicCount = 0;
         let symbolGraphicCount = 0;
+        let barGraphicCount = 0;
+        let sectorGraphicCount = 0;
         const renderedAxisTicks = [];
         const textBoxes = [];
 
@@ -808,6 +978,15 @@ const BROWSER_PROBE_FN = new Function(
               const isLineLike = /polyline|polygon|bezier-curve/i.test(elType) && (hasStroke || (elType.indexOf("polygon") >= 0 && hasFill));
               if (isLineLike) lineGraphicCount++;
               else if (isSymbol) symbolGraphicCount++;
+              if (elType === "sector" && hasFill) {
+                sectorGraphicCount++;
+              } else if (elType === "rect" && hasFill) {
+                const rb = typeof el.getBoundingRect === "function" ? el.getBoundingRect() : null;
+                const isLegendOrBg = /legend|background|tooltip/i.test(anid) || (rb && rb.width > rect.width * 0.9 && rb.height > rect.height * 0.9);
+                if (!isLegendOrBg && (!rb || (rb.width >= 2 && rb.height >= 2))) {
+                  barGraphicCount++;
+                }
+              }
             }
           }
         }
@@ -817,6 +996,8 @@ const BROWSER_PROBE_FN = new Function(
           dataGraphicCount: dataGraphicCount,
           lineGraphicCount: lineGraphicCount,
           symbolGraphicCount: symbolGraphicCount,
+          barGraphicCount: barGraphicCount,
+          sectorGraphicCount: sectorGraphicCount,
           renderedAxisTicks: renderedAxisTicks,
           textBoxes: textBoxes
         };
@@ -910,6 +1091,7 @@ const BROWSER_PROBE_FN = new Function(
       dataRowCount: dataRowCount,
       emptyStateCount: emptyNodes.length,
       emptyStateTexts: emptyStateTexts.slice(0, 5),
+      tables: tableInstances,
       columns: tableColumns,
       paginationTotal: paginationTotal
     },
@@ -917,7 +1099,8 @@ const BROWSER_PROBE_FN = new Function(
       imageCount: imgEls.length,
       loadedImageCount: loadedImageCount,
       brokenImageCount: brokenImageCount,
-      interactiveControlCount: interactiveControlCount
+      interactiveControlCount: interactiveControlCount,
+      largeSvgCount: largeSvgCount
     },
     badges: badges,
     truncatedTexts: truncatedTexts,
@@ -975,7 +1158,7 @@ export async function captureAndProbeFixtures(
     disableAnimation = true,
     chartRenderer,
     waitMs = disableAnimation ? 150 : 500,
-    viewport = { width: 1280, height: 900 },
+    viewport = { width: 1600, height: 900 },
   } = options;
 
   if (captureScreenshots === "always" && screenshotsDir) {

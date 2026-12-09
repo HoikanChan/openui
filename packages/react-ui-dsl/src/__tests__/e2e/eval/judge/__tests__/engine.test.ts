@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  computeWeightedOverall,
   detectTextClipping,
   detectTextOverlaps,
   evaluateDeterministic,
@@ -164,7 +165,18 @@ describe("AVA visualization rules", () => {
     });
     expect(res.softDiagnostics.some((d) => d.ruleId === "ava.pie-too-many-slices")).toBe(true);
     expect(res.visualIssues).toContain("crowded");
-    expect(res.shouldEscalateToVlm).toBe(true);
+    expect(res.shouldEscalateToVlm).toBe(false);
+
+    const optInVlm = evaluateDeterministic(
+      {
+        fixtureId: "pie-many",
+        dsl: "root = PieChart()",
+        dataModel: {},
+        probe: makeBaseProbe({ charts: [chart] }),
+      },
+      { enableVlmEscalation: true },
+    );
+    expect(optInVlm.shouldEscalateToVlm).toBe(true);
   });
 
   it("flags unsorted temporal x-axis on line charts (ava.timeseries-unordered)", () => {
@@ -287,10 +299,11 @@ describe("AVA visualization rules", () => {
       dataModel: {},
       probe: makeBaseProbe({ charts: [barChart] }),
     });
-    const ids = res.softDiagnostics.map((d) => d.ruleId);
-    expect(ids).toContain("ava.bar-nonzero-baseline");
-    expect(ids).toContain("ava.multi-series-missing-legend");
-    expect(ids).toContain("ava.long-category-vertical-bar");
+    const softIds = res.softDiagnostics.map((d) => d.ruleId);
+    const allIds = res.diagnostics.map((d) => d.ruleId);
+    expect(softIds).toContain("ava.bar-nonzero-baseline");
+    expect(softIds).toContain("ava.multi-series-missing-legend");
+    expect(allIds).toContain("ava.long-category-vertical-bar");
   });
 });
 
@@ -317,9 +330,8 @@ describe("Deterministic content, format, and geometry rules", () => {
       }),
     });
     expect(emptyTable.shouldShortCircuit).toBe(true);
-    expect(emptyTable.deterministicScore.data_completeness).toBe(0);
-    expect(emptyTable.deterministicScore.format_quality).toBe(0);
-    expect(emptyTable.deterministicScore.overall).toBeLessThanOrEqual(3);
+    expect(emptyTable.deterministicScore.data_accuracy).toBe(0);
+    expect(emptyTable.deterministicScore.overall).toBeLessThanOrEqual(2);
   });
 
   it("detects raw unformatted values and runtime error tokens", () => {
@@ -401,8 +413,8 @@ describe("3-tier evaluation pipeline", () => {
     );
 
     expect(score.evaluation_stage).toBe("deterministic");
-    expect(score.data_completeness).toBe(0);
-    expect(score.overall).toBeLessThanOrEqual(3);
+    expect(score.data_accuracy).toBe(0);
+    expect(score.overall).toBeLessThanOrEqual(2);
     expect(textInvoke).not.toHaveBeenCalled();
     expect(vlmInvoke).not.toHaveBeenCalled();
   });
@@ -410,12 +422,11 @@ describe("3-tier evaluation pipeline", () => {
   it("routes clean fixtures to L2 text-LLM without sending screenshot", async () => {
     const textInvoke = vi.fn().mockResolvedValue(
       JSON.stringify({
-        component_fit: 3,
-        data_completeness: 3,
-        format_quality: 3,
-        layout_coherence: 3,
-        overall: 9,
-        feedback: "Clean table with all records.",
+        data_accuracy: 3,
+        intent_fulfillment: 3,
+        visual_layout: 3,
+        overall: 10,
+        feedback: "无明显问题",
         visual_issues: [],
       }),
     );
@@ -439,22 +450,30 @@ describe("3-tier evaluation pipeline", () => {
     );
 
     expect(score.evaluation_stage).toBe("text-llm");
-    expect(score.overall).toBe(9);
+    expect(score.overall).toBe(10);
     expect(textInvoke).toHaveBeenCalledTimes(1);
     expect(textInvoke.mock.calls[0]![0].screenshotPath).toBeNull();
     expect(vlmInvoke).not.toHaveBeenCalled();
   });
 
-  it("escalates directly to L3 VLM on geometric overlap and enforces layout_coherence guardrail", async () => {
-    const textInvoke = vi.fn();
+  it("stays in L2 text-LLM by default even on geometric overlap (no-VLM default), and supports opt-in VLM escalation", async () => {
+    const textInvoke = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        data_accuracy: 3,
+        intent_fulfillment: 3,
+        visual_layout: 3, // intentionally over-optimistic to verify guardrail
+        overall: 9,
+        feedback: "无明显问题",
+        visual_issues: [],
+      }),
+    );
     const vlmInvoke = vi.fn().mockResolvedValue(
       JSON.stringify({
-        component_fit: 3,
-        data_completeness: 3,
-        format_quality: 3,
-        layout_coherence: 3, // intentionally over-optimistic VLM score to verify guardrail
-        overall: 8,
-        feedback: "Chart looks okay.",
+        data_accuracy: 3,
+        intent_fulfillment: 3,
+        visual_layout: 3,
+        overall: 9,
+        feedback: "无明显问题",
         visual_issues: [],
       }),
     );
@@ -463,6 +482,7 @@ describe("3-tier evaluation pipeline", () => {
       zrStats: {
         displayCount: 20,
         dataGraphicCount: 3,
+        barGraphicCount: 3,
         textBoxes: [
           { text: "LongCategoryLabel01", x: 100, y: 260, width: 110, height: 14 },
           { text: "LongCategoryLabel02", x: 120, y: 260, width: 110, height: 14 },
@@ -470,7 +490,7 @@ describe("3-tier evaluation pipeline", () => {
       },
     });
 
-    const score = await evaluateFixtureWithPipeline(
+    const noVlmScore = await evaluateFixtureWithPipeline(
       {
         fixtureId: "overlap-chart",
         dsl: "root = BarChart()",
@@ -485,11 +505,30 @@ describe("3-tier evaluation pipeline", () => {
       },
     );
 
-    expect(score.evaluation_stage).toBe("vlm");
-    expect(textInvoke).not.toHaveBeenCalled();
+    expect(noVlmScore.evaluation_stage).toBe("text-llm");
+    expect(textInvoke).toHaveBeenCalledTimes(1);
+    expect(vlmInvoke).not.toHaveBeenCalled();
+    expect(noVlmScore.visual_issues).toContain("overlap");
+    expect(noVlmScore.visual_layout).toBeLessThanOrEqual(2);
+
+    const vlmScore = await evaluateFixtureWithPipeline(
+      {
+        fixtureId: "overlap-chart",
+        dsl: "root = BarChart()",
+        dataModel: { rows: [{ name: "Q1", v: 12000 }, { name: "Q2", v: 15000 }] },
+        screenshotPath: "/tmp/overlap.png",
+        probe: makeBaseProbe({ charts: [overlappingChart] }),
+      },
+      {
+        mode: "tiered",
+        enableVlmEscalation: true,
+        textAdapter: { modelId: "text-m", invoke: textInvoke },
+        vlmAdapter: { modelId: "vlm-m", invoke: vlmInvoke },
+      },
+    );
+
+    expect(vlmScore.evaluation_stage).toBe("vlm");
     expect(vlmInvoke).toHaveBeenCalledTimes(1);
-    expect(score.visual_issues).toContain("overlap");
-    expect(score.layout_coherence).toBeLessThanOrEqual(2);
   });
 
   it("supports custom domain rules for internal migration", async () => {
@@ -504,8 +543,8 @@ describe("3-tier evaluation pipeline", () => {
                 ruleId: "corp.no-raw-ip-leak",
                 source: "dom",
                 severity: "soft",
-                dimension: "format_quality",
-                message: "Detected raw 10.x internal IP.",
+                dimension: "data_accuracy",
+                message: "页面泄露了内网 10.x IP",
               },
             ]
           : [],
@@ -523,10 +562,10 @@ describe("3-tier evaluation pipeline", () => {
     );
 
     expect(score.diagnostics?.some((d) => d.ruleId === "corp.no-raw-ip-leak")).toBe(true);
-    expect(score.format_quality).toBe(2);
+    expect(score.data_accuracy).toBe(2);
   });
 
-  it("escalates opaque painted canvas charts to VLM instead of false hard-failing data coverage", () => {
+  it("does not false hard-fail data coverage on opaque painted canvas charts, and only escalates when VLM is opted in", () => {
     const opaqueChart: ChartProbeData = {
       index: 0,
       renderer: "canvas",
@@ -542,7 +581,209 @@ describe("3-tier evaluation pipeline", () => {
       probe: makeBaseProbe({ visibleText: "Trend Chart", visibleTextLength: 11, charts: [opaqueChart] }),
     });
     expect(res.shouldShortCircuit).toBe(false);
-    expect(res.shouldEscalateToVlm).toBe(true);
-    expect(res.escalationReasons.some((r) => r.includes("opaque canvas"))).toBe(true);
+    expect(res.shouldEscalateToVlm).toBe(false);
+
+    const optIn = evaluateDeterministic(
+      {
+        fixtureId: "legacy-canvas-chart",
+        dsl: "root = LineChart()",
+        dataModel: { points: [{ label: "Alpha", val: 120 }, { label: "Beta", val: 240 }, { label: "Gamma", val: 360 }] },
+        probe: makeBaseProbe({ visibleText: "Trend Chart", visibleTextLength: 11, charts: [opaqueChart] }),
+      },
+      { enableVlmEscalation: true },
+    );
+    expect(optIn.shouldEscalateToVlm).toBe(true);
+    expect(optIn.escalationReasons.some((r) => r.includes("opaque canvas"))).toBe(true);
+  });
+
+  it("applies 50/35/15 weighted overall with weakness gating, and catches 20 cards, unit wrap, partial empty table, and bad chart encodings", () => {
+    // Core strong + minor layout flaw -> 9/10
+    expect(computeWeightedOverall({ data_accuracy: 3, intent_fulfillment: 3, visual_layout: 1 })).toBe(9);
+    // Core data defect -> gated <= 3 despite perfect intent/layout
+    expect(computeWeightedOverall({ data_accuracy: 1, intent_fulfillment: 3, visual_layout: 3 })).toBeLessThanOrEqual(3);
+    expect(computeWeightedOverall({ data_accuracy: 0, intent_fulfillment: 3, visual_layout: 3 })).toBeLessThanOrEqual(1);
+    // Core intent defect -> gated <= 3
+    expect(computeWeightedOverall({ data_accuracy: 3, intent_fulfillment: 0, visual_layout: 3 })).toBeLessThanOrEqual(3);
+
+    // 20 Cards proliferation -> low score <= 3
+    const cards20 = evaluateDeterministic({
+      fixtureId: "cards-20",
+      dsl: "root = Stack([])",
+      dataModel: { devices: Array.from({ length: 20 }, (_, i) => ({ name: `d-${i}` })) },
+      probe: makeBaseProbe({
+        visibleText: "d-0 d-1 d-2 d-3 d-4 d-5",
+        layoutAnomalies: {
+          cardCount: 20,
+          orphanGridRows: 0,
+          maxSiblingHeightRatio: 1,
+          emptyCardShellCount: 0,
+          duplicateBlockTexts: [],
+          overloadedCardFieldCounts: [],
+          squishedTableColumns: [],
+          unregisteredFragments: [],
+          actionButtonTexts: [],
+        },
+      }),
+    });
+    expect(cards20.diagnostics.some((d) => d.ruleId === "geom.excessive-card-proliferation")).toBe(true);
+    expect(cards20.deterministicScore.overall).toBeLessThanOrEqual(3);
+
+    // Value + unit split across lines -> visual_layout penalized
+    const unitWrap = evaluateDeterministic({
+      fixtureId: "unit-wrap",
+      dsl: "root = Card([])",
+      dataModel: { bw: 1250 },
+      probe: makeBaseProbe({
+        visibleText: "1250 Mbps",
+        layoutAnomalies: {
+          cardCount: 1,
+          orphanGridRows: 0,
+          maxSiblingHeightRatio: 1,
+          emptyCardShellCount: 0,
+          duplicateBlockTexts: [],
+          overloadedCardFieldCounts: [],
+          squishedTableColumns: [],
+          splitValueUnits: [{ text: "1250 Mbps", valuePart: "1250", unitPart: "Mbps", deltaY: 18 }],
+          unregisteredFragments: [],
+          actionButtonTexts: [],
+        },
+      }),
+    });
+    expect(unitWrap.diagnostics.some((d) => d.ruleId === "geom.value-unit-line-break")).toBe(true);
+    expect(unitWrap.deterministicScore.visual_layout).toBeLessThanOrEqual(1);
+
+    // Partial empty sub-table (1 good table + 1 No data table, like repair-GEN-00056) -> hard short-circuit
+    const partialEmpty = evaluateDeterministic({
+      fixtureId: "partial-empty-table",
+      dsl: "root = Stack([])",
+      dataModel: { peers: [{ ip: "10.0.0.1" }, { ip: "10.0.0.2" }] },
+      probe: makeBaseProbe({
+        visibleText: "Loopback 10.1.1.1 BGP No data",
+        tableStats: {
+          tableCount: 2,
+          dataRowCount: 1,
+          emptyStateCount: 1,
+          emptyStateTexts: ["No data"],
+          tables: [
+            { index: 0, dataRowCount: 1, hasEmptyState: false, headers: ["IP"] },
+            { index: 1, dataRowCount: 0, hasEmptyState: true, emptyStateText: "No data", headers: ["Peer"] },
+          ],
+        },
+      }),
+    });
+    expect(partialEmpty.shouldShortCircuit).toBe(true);
+    expect(partialEmpty.deterministicScore.overall).toBeLessThanOrEqual(1);
+
+    // Sparse misaligned grouped bar chart (like valid-ch-bar-grouped) -> intent_fulfillment = 0, overall <= 2
+    const sparseGroupedBar = makeChart({
+      optionSummary: {
+        hasLegend: true,
+        legendItemCount: 2,
+        hasTooltip: true,
+        axes: [
+          { axis: "x", type: "category", categories: ["Laptop", "Phone", "Tablet", "Monitor"], hasExplicitNonZeroMin: false, hasFormatter: false },
+          { axis: "y", type: "value", categories: [], hasExplicitNonZeroMin: false, hasFormatter: false },
+        ],
+        series: [
+          { index: 0, type: "bar", name: "North", totalPoints: 4, validNumericPoints: 2, nullOrNaNPoints: 2, nonNumericStringSamples: [], zeroCount: 0, negativeCount: 0, distinctValueCount: 2, minValue: 80, maxValue: 120, sumValue: 200, sampleValues: [120, null, 80, null] },
+          { index: 1, type: "bar", name: "South", totalPoints: 4, validNumericPoints: 2, nullOrNaNPoints: 2, nonNumericStringSamples: [], zeroCount: 0, negativeCount: 0, distinctValueCount: 2, minValue: 60, maxValue: 90, sumValue: 150, sampleValues: [null, 90, null, 60] },
+        ],
+      },
+    });
+    const sparseRes = evaluateDeterministic({
+      fixtureId: "sparse-bar",
+      dsl: "root = BarChart()",
+      dataModel: { rows: [{ p: "Laptop", v: 120 }] },
+      probe: makeBaseProbe({ charts: [sparseGroupedBar] }),
+    });
+    expect(sparseRes.diagnostics.some((d) => d.ruleId === "ava.bar-sparse-misaligned-groups")).toBe(true);
+    expect(sparseRes.deterministicScore.overall).toBeLessThanOrEqual(2);
+
+    // Line chart on nominal categories (regions) -> flagged
+    const nominalLine = makeChart({
+      optionSummary: {
+        hasLegend: true,
+        legendItemCount: 1,
+        hasTooltip: true,
+        axes: [
+          { axis: "x", type: "category", categories: ["北京", "上海", "广州", "深圳"], hasExplicitNonZeroMin: false, hasFormatter: false },
+          { axis: "y", type: "value", categories: [], hasExplicitNonZeroMin: false, hasFormatter: false },
+        ],
+        series: [
+          { index: 0, type: "line", name: "Sales", totalPoints: 4, validNumericPoints: 4, nullOrNaNPoints: 0, nonNumericStringSamples: [], zeroCount: 0, negativeCount: 0, distinctValueCount: 4, minValue: 100, maxValue: 400, sumValue: 1000, sampleValues: [100, 200, 300, 400] },
+        ],
+      },
+    });
+    const nomRes = evaluateDeterministic({
+      fixtureId: "nominal-line",
+      dsl: "root = LineChart()",
+      dataModel: { rows: [{ city: "北京", sales: 100 }] },
+      probe: makeBaseProbe({ charts: [nominalLine] }),
+    });
+    expect(nomRes.diagnostics.some((d) => d.ruleId === "ava.line-on-nominal-categories")).toBe(true);
+
+    // Pie chart on non-additive metric (latency ms) and single-slice pie
+    const badPie = makeChart({
+      optionSummary: {
+        titleText: "各节点平均延迟 (ms)",
+        hasLegend: true,
+        legendItemCount: 3,
+        hasTooltip: true,
+        axes: [],
+        series: [
+          { index: 0, type: "pie", name: "延迟", totalPoints: 3, validNumericPoints: 3, nullOrNaNPoints: 0, nonNumericStringSamples: [], zeroCount: 0, negativeCount: 0, distinctValueCount: 3, minValue: 12, maxValue: 85, sumValue: 137, sampleValues: [12, 40, 85] },
+        ],
+      },
+    });
+    expect(
+      evaluateDeterministic({
+        fixtureId: "pie-latency",
+        dsl: "root = PieChart()",
+        dataModel: {},
+        probe: makeBaseProbe({ charts: [badPie] }),
+      }).diagnostics.some((d) => d.ruleId === "ava.pie-on-non-additive-metric"),
+    ).toBe(true);
+
+    // Table column with standard '-' placeholder is info (not blank error), whereas blank column is capped <= 3
+    const dashColRes = evaluateDeterministic({
+      fixtureId: "dash-placeholder",
+      dsl: "root = Table()",
+      dataModel: { rows: [{ name: "a", unit: null }] },
+      probe: makeBaseProbe({
+        visibleText: "a -",
+        tableStats: {
+          tableCount: 1,
+          dataRowCount: 1,
+          emptyStateCount: 0,
+          emptyStateTexts: [],
+          columns: [
+            { header: "名称", nonEmptyCount: 1, placeholderCount: 0, blankCount: 0, totalCells: 1, widthPx: 120, textAligns: ["left"], sampleValues: ["a"] },
+            { header: "单位", nonEmptyCount: 0, placeholderCount: 1, blankCount: 0, totalCells: 1, widthPx: 80, textAligns: ["left"], sampleValues: ["-"] },
+          ],
+        },
+      }),
+    });
+    expect(dashColRes.softDiagnostics).toHaveLength(0);
+
+    const blankColRes = evaluateDeterministic({
+      fixtureId: "blank-col",
+      dsl: "root = Table()",
+      dataModel: { rows: [{ name: "a", cpu: 50 }] },
+      probe: makeBaseProbe({
+        visibleText: "a",
+        tableStats: {
+          tableCount: 1,
+          dataRowCount: 1,
+          emptyStateCount: 0,
+          emptyStateTexts: [],
+          columns: [
+            { header: "名称", nonEmptyCount: 1, placeholderCount: 0, blankCount: 0, totalCells: 1, widthPx: 120, textAligns: ["left"], sampleValues: ["a"] },
+            { header: "CPU", nonEmptyCount: 0, placeholderCount: 0, blankCount: 1, totalCells: 1, widthPx: 80, textAligns: ["left"], sampleValues: [] },
+          ],
+        },
+      }),
+    });
+    expect(blankColRes.softDiagnostics.some((d) => d.ruleId === "dom.empty-table-column")).toBe(true);
+    expect(blankColRes.deterministicScore.overall).toBeLessThanOrEqual(3);
   });
 });

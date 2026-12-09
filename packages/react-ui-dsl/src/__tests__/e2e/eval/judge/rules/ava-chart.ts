@@ -60,6 +60,20 @@ function withChartOption(
   return out;
 }
 
+const ORDINAL_OR_TEMPORAL_LABEL_RE =
+  /^(?:\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?|\d{1,2}月\d{1,2}日|\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d{1,2}:\d{2}(?::\d{2})?|Q[1-4](?:\s*\d{2,4})?|\d{4}\s*Q[1-4]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?:\s*\d{2,4})?|\d{1,2}月|第?\d+(?:天|周|月|季|年|小时|分钟|阶段|步)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|周[一二三四五六日天]|星期[一二三四五六日天]|Day\s*\d+|Week\s*\d+|Month\s*\d+|Hour\s*\d+|T[+-]?\d+|v\d+(?:\.\d+)*|#?\d+|[\d.]+\s*[-~]\s*[\d.]+(?:%|ms|s|MB|GB)?)$/i;
+
+const NON_ADDITIVE_METRIC_RE =
+  /(latency|rtt|jitter|delay|temp|temperature|celsius|cpu|memory|utilization|usage|rate|ratio|percent|pct|score|health|sla|uptime|availability|延迟|时延|耗时|温度|利用率|使用率|占比率|评分|健康度|可用率|丢包率|成功率)/i;
+const ADDITIVE_SHARE_RE =
+  /(distribution|share|breakdown|proportion|composition|count|volume|sales|revenue|traffic|bytes|cost|budget|budget|占比|分布|构成|比例|份额|数量|人数|金额|营收|销量|流量|告警数|设备数)/i;
+
+function isOrdinalOrTemporalLabel(label: string): boolean {
+  const s = label.trim();
+  if (!s) return false;
+  return parseTemporalValue(s) !== null || ORDINAL_OR_TEMPORAL_LABEL_RE.test(s);
+}
+
 export const AVA_RULES: EvalRule[] = [
   {
     id: "ava.pie-negative-or-zero-total",
@@ -75,20 +89,20 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "ava.pie-negative-or-zero-total",
               source: "ava",
               severity: "hard",
-              dimension: "component_fit",
-              message: `Pie chart #${chart.index + 1} contains ${s.negativeCount} negative slice value(s); pie charts cannot represent negative values.`,
+              dimension: "intent_fulfillment",
+              message: `饼图 #${chart.index + 1} 包含 ${s.negativeCount} 个负值切片（饼图不能表示负数）`,
               evidence: { chartIndex: chart.index, negativeCount: s.negativeCount, minValue: s.minValue },
-              effect: { shortCircuit: "missing-data" },
+              effect: { shortCircuit: "missing-data", capDimensions: { intent_fulfillment: 0 }, capOverall: 1 },
             });
           } else if (s.totalPoints > 0 && s.sumValue <= 0) {
             diags.push({
               ruleId: "ava.pie-negative-or-zero-total",
               source: "ava",
               severity: "hard",
-              dimension: "data_completeness",
-              message: `Pie chart #${chart.index + 1} has non-positive total sum (${s.sumValue}); no visible slices can be drawn.`,
+              dimension: "data_accuracy",
+              message: `饼图 #${chart.index + 1} 切片总和 <= 0（${s.sumValue}），无法画出有效扇区`,
               evidence: { chartIndex: chart.index, totalPoints: s.totalPoints, sumValue: s.sumValue },
-              effect: { shortCircuit: "missing-data" },
+              effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
             });
           }
         }
@@ -110,10 +124,11 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "ava.pie-too-many-slices",
               source: "ava",
               severity: "soft",
-              dimension: "component_fit",
+              dimension: "intent_fulfillment",
               visualTag: "crowded",
-              message: `Pie chart #${chart.index + 1} has ${s.validNumericPoints} slices (> 8), causing visual crowding; consider a horizontal bar chart or grouping tail items into "Other".`,
+              message: `饼图 #${chart.index + 1} 切片过多（${s.validNumericPoints} 片 > 8），拥挤难以比较，应改用水平柱状图或合并长尾项`,
               evidence: { chartIndex: chart.index, sliceCount: s.validNumericPoints },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 5 },
             });
           }
         }
@@ -137,10 +152,11 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "ava.pie-indistinguishable-slices",
               source: "ava",
               severity: "soft",
-              dimension: "component_fit",
+              dimension: "intent_fulfillment",
               visualTag: "crowded",
-              message: `Pie chart #${chart.index + 1} has extreme value skew (max/min > 50x) with ${tinyCount} tiny slices (<2% share); bar chart is more readable.`,
+              message: `饼图 #${chart.index + 1} 数值极度偏斜（最大/最小 > 50 倍且有 ${tinyCount} 个 <2% 极小切片），难以分辨`,
               evidence: { chartIndex: chart.index, tinyCount, maxValue: s.maxValue, minValue: s.minValue },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 5 },
             });
           }
         }
@@ -163,9 +179,10 @@ export const AVA_RULES: EvalRule[] = [
             ruleId: "ava.line-single-point",
             source: "ava",
             severity: "soft",
-            dimension: "component_fit",
-            message: `Line chart #${chart.index + 1} has only 1 data point; a line cannot depict a trend (prefer a KPI Card or BarChart).`,
+            dimension: "data_accuracy",
+            message: `折线图 #${chart.index + 1} 仅渲染 1 个数据点，无法表现趋势（疑似数据缺失或选错图表）`,
             evidence: { chartIndex: chart.index, maxPoints },
+            effect: { capDimensions: { data_accuracy: 0, intent_fulfillment: 0 }, capOverall: 2 },
           });
         }
         return diags;
@@ -194,10 +211,11 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "ava.timeseries-unordered",
               source: "ava",
               severity: "soft",
-              dimension: "layout_coherence",
+              dimension: "intent_fulfillment",
               visualTag: "wrong-direction",
-              message: `Time-series chart #${chart.index + 1} has unsorted temporal x-axis labels (${catAxis.categories.slice(0, 4).join(", ")}...), distorting trend direction.`,
+              message: `时序折线图 #${chart.index + 1} 的 X 轴时间标签乱序（${catAxis.categories.slice(0, 4).join(", ")}...），趋势方向失真`,
               evidence: { chartIndex: chart.index, sampleCategories: catAxis.categories.slice(0, 8) },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 4 },
             },
           ];
         }
@@ -221,8 +239,8 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "ava.bar-nonzero-baseline",
               source: "ava",
               severity: "soft",
-              dimension: "component_fit",
-              message: `Bar chart #${chart.index + 1} starts its value axis at ${valAxis.explicitMin} instead of 0, exaggerating visual differences.`,
+              dimension: "intent_fulfillment",
+              message: `柱状图 #${chart.index + 1} 数值轴从 ${valAxis.explicitMin} 起步而非 0，夸大柱高视觉差异`,
               evidence: { chartIndex: chart.index, explicitMin: valAxis.explicitMin },
             },
           ];
@@ -250,9 +268,9 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "ava.multi-series-missing-legend",
               source: "ava",
               severity: "soft",
-              dimension: "layout_coherence",
+              dimension: "visual_layout",
               visualTag: "weak-hierarchy",
-              message: `Multi-series chart #${chart.index + 1} (${series.length} series) lacks a legend or distinct series names.`,
+              message: `多序列图表 #${chart.index + 1}（${series.length} 条序列）缺少图例或序列名称未区分`,
               evidence: {
                 chartIndex: chart.index,
                 seriesCount: series.length,
@@ -284,10 +302,9 @@ export const AVA_RULES: EvalRule[] = [
             {
               ruleId: "ava.long-category-vertical-bar",
               source: "ava",
-              severity: "soft",
-              dimension: "layout_coherence",
-              visualTag: "crowded",
-              message: `Vertical bar chart #${chart.index + 1} has ${xCat.categories.length} long x-axis labels (avg ${avgLen.toFixed(1)} chars) without rotation in ${Math.round(chart.width)}px width.`,
+              severity: "info",
+              dimension: "visual_layout",
+              message: `竖向柱状图 #${chart.index + 1} 有 ${xCat.categories.length} 个长类目名（平均 ${avgLen.toFixed(1)} 字符）且未旋转，可考虑水平柱状图或依赖坐标轴自动省略`,
               evidence: {
                 chartIndex: chart.index,
                 categoryCount: xCat.categories.length,
@@ -365,13 +382,14 @@ export const AVA_RULES: EvalRule[] = [
             ruleId: "ava.degenerate-all-zero-series",
             source: "ava",
             severity: "soft",
-            dimension: "data_completeness",
-            message: `Chart #${chart.index + 1} renders all-zero values across ${numericSeries.length} series despite non-zero numbers in dataModel (likely wrong binding or aggregation).`,
+            dimension: "data_accuracy",
+            message: `图表 #${chart.index + 1} 的 ${numericSeries.length} 条序列全为 0，但源数据存在非零值（疑似字段绑定错误）`,
             evidence: {
               chartIndex: chart.index,
               seriesCount: numericSeries.length,
               totalPoints: numericSeries.reduce((a, s) => a + s.validNumericPoints, 0),
             },
+            effect: { capDimensions: { data_accuracy: 0 }, capOverall: 2 },
           },
         ];
       }),
@@ -395,15 +413,80 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "echarts.line-symbols-without-path",
               source: "echarts",
               severity: "soft",
-              dimension: "component_fit",
-              message: `Line chart #${chart.index + 1} rendered ${symbols} isolated point symbols with 0 connecting line paths (broken line/area continuity).`,
+              dimension: "data_accuracy",
+              message: `折线/面积图 #${chart.index + 1} 仅画了 ${symbols} 个孤立散点，0 条连线路径（图形渲染断裂）`,
               evidence: { chartIndex: chart.index, lineGraphicCount: lines, symbolGraphicCount: symbols },
-              effect: { capDimensions: { component_fit: 1 }, capOverall: 5, escalateVlm: true },
+              effect: { capDimensions: { data_accuracy: 1, intent_fulfillment: 0 }, capOverall: 3 },
             },
           ];
         }
         return [];
       }),
+  },
+
+  {
+    id: "echarts.bar-or-pie-missing-graphics",
+    source: "echarts",
+    description: "Detects bar/pie charts that declare non-zero data points in ECharts options yet painted 0 bar rects or pie sectors in ZRender.",
+    evaluate: ({ probe }) =>
+      withChartOption(probe.charts, (chart) => {
+        if (!chart.zrStats) return [];
+        const diags: EvalDiagnostic[] = [];
+        const opt = chart.optionSummary!;
+        const barNonZero = opt.series.some(
+          (s) => s.type === "bar" && s.validNumericPoints > 0 && s.zeroCount < s.validNumericPoints,
+        );
+        if (barNonZero && chart.zrStats.barGraphicCount === 0) {
+          diags.push({
+            ruleId: "echarts.bar-or-pie-missing-graphics",
+            source: "echarts",
+            severity: "hard",
+            dimension: "data_accuracy",
+            message: `柱状图 #${chart.index + 1} 配置了非零数据，但实际画布绘制了 0 根柱子（仅有坐标轴）`,
+            evidence: { chartIndex: chart.index, barGraphicCount: chart.zrStats.barGraphicCount },
+            effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
+          });
+        }
+        const piePositive = opt.series.some((s) => s.type === "pie" && s.validNumericPoints > 0 && s.sumValue > 0);
+        if (piePositive && chart.zrStats.sectorGraphicCount === 0) {
+          diags.push({
+            ruleId: "echarts.bar-or-pie-missing-graphics",
+            source: "echarts",
+            severity: "hard",
+            dimension: "data_accuracy",
+            message: `饼图 #${chart.index + 1} 配置了正值切片，但实际画布绘制了 0 个扇区`,
+            evidence: { chartIndex: chart.index, sectorGraphicCount: chart.zrStats.sectorGraphicCount },
+            effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
+          });
+        }
+        return diags;
+      }),
+  },
+
+  {
+    id: "echarts.declared-chart-missing-in-dom",
+    source: "echarts",
+    description: "Detects when DSL declares chart component(s) (e.g. BarChart, LineChart, MiniChart) but rendered DOM contains 0 chart/SVG visual elements.",
+    evaluate: ({ dsl, probe, inputAudit }) => {
+      if (inputAudit?.isEmptyData || probe.hasRenderError) return [];
+      const chartDeclRe = /\b(LineChart|BarChart|AreaChart|PieChart|RadarChart|ScatterChart|HorizontalBarChart|MiniChart|GaugeChart|HeatmapChart|TreemapChart)\s*\(/g;
+      const matches = [...dsl.matchAll(chartDeclRe)].map((m) => m[1]!);
+      if (matches.length === 0) return [];
+      const uniqueDecls = [...new Set(matches)];
+      const hasAnyChartOrSvg = probe.charts.length > 0 || (probe.mediaStats?.largeSvgCount ?? 0) > 0;
+      if (hasAnyChartOrSvg) return [];
+      return [
+        {
+          ruleId: "echarts.declared-chart-missing-in-dom",
+          source: "echarts",
+          severity: "soft",
+          dimension: "data_accuracy",
+          message: `DSL 声明了图表组件（${uniqueDecls.join("、")}），但页面 DOM 中未渲染出任何图表`,
+          evidence: { declaredCharts: uniqueDecls, chartCount: probe.charts.length, largeSvgCount: probe.mediaStats?.largeSvgCount ?? 0 },
+          effect: { capDimensions: { data_accuracy: 0, intent_fulfillment: 0 }, capOverall: 2 },
+        },
+      ];
+    },
   },
 
   {
@@ -424,8 +507,8 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "chart.missing-semantic-labels",
               source: "ava",
               severity: "soft",
-              dimension: "format_quality",
-              message: `Chart #${chart.index + 1} lacks title, legend, axis names, and series names; readers cannot tell what metric is plotted.`,
+              dimension: "intent_fulfillment",
+              message: `图表 #${chart.index + 1} 缺少标题、图例、轴名称与序列名，读者无法辨认指标含义`,
               evidence: { chartIndex: chart.index },
             },
           ];
@@ -454,15 +537,16 @@ export const AVA_RULES: EvalRule[] = [
           if (list.length < 2) continue;
           const sorted = [...list].sort((a, b) => b.max - a.max);
           const ratio = sorted[0]!.max / sorted[sorted.length - 1]!.max;
-          if (ratio >= 100) {
+          if (ratio >= 50) {
             diags.push({
               ruleId: "chart.mixed-scale-single-axis",
               source: "ava",
               severity: "soft",
-              dimension: "component_fit",
+              dimension: "intent_fulfillment",
               visualTag: "weak-hierarchy",
-              message: `Chart #${chart.index + 1} plots series "${sorted[0]!.name}" (max=${sorted[0]!.max}) and "${sorted[sorted.length - 1]!.name}" (max=${sorted[sorted.length - 1]!.max}) on one shared Y-axis (${Math.round(ratio)}x scale disparity), flattening the smaller series.`,
+              message: `图表 #${chart.index + 1} 将量级相差 ${Math.round(ratio)} 倍的序列 "${sorted[0]!.name}"(max=${sorted[0]!.max}) 与 "${sorted[sorted.length - 1]!.name}"(max=${sorted[sorted.length - 1]!.max}) 画在同一 Y 轴，小序列被压平贴底`,
               evidence: { chartIndex: chart.index, yAxisIndex: axisIdx, ratio, series: sorted },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 5 },
             });
           }
         }
@@ -483,28 +567,26 @@ export const AVA_RULES: EvalRule[] = [
         const barSeries = opt.series.filter((s) => s.type === "bar");
         const lineSeries = opt.series.filter((s) => s.type === "line");
         const diags: EvalDiagnostic[] = [];
-        if (barSeries.length > 0 && catCount > 50 && chart.width / catCount < 10) {
+        if (barSeries.length > 0 && catCount > 60 && chart.width / catCount < 8) {
           diags.push({
             ruleId: "chart.overcrowded-density",
             source: "ava",
-            severity: "soft",
-            dimension: "layout_coherence",
-            visualTag: "crowded",
-            message: `Bar chart #${chart.index + 1} packs ${catCount} categories into ${Math.round(chart.width)}px width (<10px per bar), causing severe visual crowding.`,
+            severity: "info",
+            dimension: "visual_layout",
+            message: `柱状图 #${chart.index + 1} 包含 ${catCount} 个类目，建议依赖 X 轴抽稀省略或分页/筛选展示`,
             evidence: { chartIndex: chart.index, catCount, chartWidth: chart.width },
-            effect: { escalateVlm: true },
           });
         }
-        if (lineSeries.length > 12) {
+        if (lineSeries.length > 8) {
           diags.push({
             ruleId: "chart.overcrowded-density",
             source: "ava",
             severity: "soft",
-            dimension: "layout_coherence",
+            dimension: "intent_fulfillment",
             visualTag: "crowded",
-            message: `Line chart #${chart.index + 1} overlays ${lineSeries.length} series in one plot ("spaghetti chart"), making individual lines unreadable.`,
+            message: `折线图 #${chart.index + 1} 叠加了 ${lineSeries.length} 条折线（>8 条变意大利面条图），难以分辨`,
             evidence: { chartIndex: chart.index, seriesCount: lineSeries.length },
-            effect: { escalateVlm: true },
+            effect: { capDimensions: { intent_fulfillment: 1, visual_layout: 1 }, capOverall: 5 },
           });
         }
         return diags;
@@ -537,8 +619,8 @@ export const AVA_RULES: EvalRule[] = [
               ruleId: "chart.timeseries-gap-flattened",
               source: "ava",
               severity: "soft",
-              dimension: "format_quality",
-              message: `Chart #${chart.index + 1} uses an equidistant category axis across a ${Math.round(maxGap / medianStep)}x time gap (flattening missing dates into a straight line).`,
+              dimension: "intent_fulfillment",
+              message: `图表 #${chart.index + 1} 使用等距类目轴跨越 ${Math.round(maxGap / medianStep)} 倍时间断层，将缺失时段拉平为直线`,
               evidence: { chartIndex: chart.index, medianStepMs: medianStep, maxGapMs: maxGap },
             },
           ];
@@ -579,14 +661,195 @@ export const AVA_RULES: EvalRule[] = [
                   ruleId: "chart.indistinguishable-series-colors",
                   source: "ava",
                   severity: "soft",
-                  dimension: "layout_coherence",
+                  dimension: "visual_layout",
                   visualTag: "weak-hierarchy",
-                  message: `Chart #${chart.index + 1} series "${colored[i]!.name}" (${colored[i]!.raw}) and "${colored[j]!.name}" (${colored[j]!.raw}) have nearly identical colors (RGB distance=${Math.round(dist)}).`,
+                  message: `图表 #${chart.index + 1} 序列 "${colored[i]!.name}" 与 "${colored[j]!.name}" 颜色过于接近（RGB 距离 ${Math.round(dist)}）`,
                   evidence: { chartIndex: chart.index, a: colored[i]!.raw, b: colored[j]!.raw, dist },
-                  effect: { escalateVlm: true },
                 },
               ];
             }
+          }
+        }
+        return [];
+      }),
+  },
+
+  // ── Black-box Chart Rationality Rules ─────────────────────────────────────
+
+  {
+    id: "ava.bar-sparse-misaligned-groups",
+    source: "ava",
+    description: "Detects multi-series bar/line charts whose series occupy disjoint x-axis positions (0 categories with >=2 series), making side-by-side comparison broken/weird.",
+    evaluate: ({ probe }) =>
+      withChartOption(probe.charts, (chart) => {
+        const series = chart.optionSummary!.series.filter(
+          (s) => (s.type === "bar" || s.type === "line") && s.validNumericPoints > 0 && s.sampleValues.length >= 2,
+        );
+        if (series.length < 2) return [];
+        const maxLen = Math.max(...series.map((s) => s.sampleValues.length));
+        if (maxLen < 2) return [];
+        let overlappingCategories = 0;
+        let singleSeriesCategories = 0;
+        for (let i = 0; i < maxLen; i++) {
+          let activeAtI = 0;
+          for (const s of series) {
+            const v = s.sampleValues[i];
+            if (typeof v === "number" && Number.isFinite(v)) activeAtI++;
+          }
+          if (activeAtI >= 2) overlappingCategories++;
+          else if (activeAtI === 1) singleSeriesCategories++;
+        }
+        if (overlappingCategories === 0 && singleSeriesCategories >= 2) {
+          return [
+            {
+              ruleId: "ava.bar-sparse-misaligned-groups",
+              source: "ava",
+              severity: "soft",
+              dimension: "intent_fulfillment",
+              visualTag: "wrong-direction",
+              message: `多序列图表 #${chart.index + 1}（${series.length} 条序列）在每个 X 轴类目上完全错开，无任何共同类目可并排对比（稀疏错位）`,
+              evidence: { chartIndex: chart.index, seriesCount: series.length, singleSeriesCategories, overlappingCategories },
+              effect: { capDimensions: { intent_fulfillment: 0 }, capOverall: 2 },
+            },
+          ];
+        }
+        return [];
+      }),
+  },
+
+  {
+    id: "ava.pie-single-slice",
+    source: "ava",
+    description: "Detects pie charts with only 1 positive slice (100% solid circle conveys no breakdown).",
+    evaluate: ({ probe }) =>
+      withChartOption(probe.charts, (chart) => {
+        const diags: EvalDiagnostic[] = [];
+        for (const s of chart.optionSummary!.series) {
+          if (s.type !== "pie") continue;
+          const positiveCount = s.sampleValues.filter((v): v is number => typeof v === "number" && v > 0).length;
+          if (s.validNumericPoints === 1 || (s.totalPoints >= 1 && positiveCount === 1)) {
+            diags.push({
+              ruleId: "ava.pie-single-slice",
+              source: "ava",
+              severity: "soft",
+              dimension: "intent_fulfillment",
+              message: `饼图 #${chart.index + 1} 仅有 1 个有效切片（100% 整圆无占比对比意义，应改用指标卡片）`,
+              evidence: { chartIndex: chart.index, validNumericPoints: s.validNumericPoints, positiveCount },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 4 },
+            });
+          }
+        }
+        return diags;
+      }),
+  },
+
+  {
+    id: "ava.pie-on-non-additive-metric",
+    source: "ava",
+    description: "Detects pie charts plotting non-additive metrics (e.g. CPU %, latency ms, temperature, SLA) that cannot meaningfully sum to a whole.",
+    evaluate: ({ probe, userInput }) =>
+      withChartOption(probe.charts, (chart) => {
+        const opt = chart.optionSummary!;
+        const hasPie = opt.series.some((s) => s.type === "pie" && s.validNumericPoints >= 2);
+        if (!hasPie) return [];
+        const contextText = [
+          opt.titleText ?? "",
+          ...opt.series.map((s) => s.name ?? ""),
+          userInput ?? "",
+        ].join(" ");
+        if (NON_ADDITIVE_METRIC_RE.test(contextText) && !ADDITIVE_SHARE_RE.test(contextText)) {
+          return [
+            {
+              ruleId: "ava.pie-on-non-additive-metric",
+              source: "ava",
+              severity: "soft",
+              dimension: "intent_fulfillment",
+              message: `饼图 #${chart.index + 1} 用于展示不可加和指标（如延迟/利用率/温度/评分，无法组成 100% 整体，应改用柱状图）`,
+              evidence: { chartIndex: chart.index, contextText: contextText.slice(0, 120) },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 4 },
+            },
+          ];
+        }
+        return [];
+      }),
+  },
+
+  {
+    id: "ava.line-on-nominal-categories",
+    source: "ava",
+    description: "Detects line/area charts connecting unordered nominal categories (e.g. regions, devices, departments) instead of temporal/ordinal dimensions.",
+    evaluate: ({ probe }) =>
+      withChartOption(probe.charts, (chart) => {
+        const hasLine = chart.optionSummary!.series.some((s) => s.type === "line" || s.type === "area");
+        if (!hasLine) return [];
+        const xCat = chart.optionSummary!.axes.find((a) => a.axis === "x" && a.type === "category");
+        if (!xCat || xCat.categories.length < 3) return [];
+        const ordinalCount = xCat.categories.filter(isOrdinalOrTemporalLabel).length;
+        if (ordinalCount === 0) {
+          return [
+            {
+              ruleId: "ava.line-on-nominal-categories",
+              source: "ava",
+              severity: "soft",
+              dimension: "intent_fulfillment",
+              message: `折线/面积图 #${chart.index + 1} 将无序离散分类（${xCat.categories.slice(0, 4).join("、")}）连成折线，易误导为连续趋势，应改用柱状图`,
+              evidence: { chartIndex: chart.index, sampleCategories: xCat.categories.slice(0, 6) },
+              effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 5 },
+            },
+          ];
+        }
+        return [];
+      }),
+  },
+
+  {
+    id: "ava.chart-aspect-or-size-broken",
+    source: "ava",
+    description: "Detects charts whose rendered canvas is collapsed too short (<120px), too narrow (<180px), or severely stretched (aspect ratio >8).",
+    evaluate: ({ probe }) => {
+      const diags: EvalDiagnostic[] = [];
+      for (const chart of probe.charts) {
+        if (chart.width <= 0 || chart.height <= 0) continue;
+        const aspect = chart.width / chart.height;
+        if (chart.height < 120 || chart.width < 180 || aspect > 8) {
+          diags.push({
+            ruleId: "ava.chart-aspect-or-size-broken",
+            source: "ava",
+            severity: "soft",
+            dimension: "visual_layout",
+            visualTag: "clipped",
+            message: `图表 #${chart.index + 1} 渲染尺寸比例畸形（${Math.round(chart.width)}x${Math.round(chart.height)}px，宽高比 ${aspect.toFixed(1)}），图形被压扁难以阅读`,
+            evidence: { chartIndex: chart.index, width: chart.width, height: chart.height, aspect: Number(aspect.toFixed(1)) },
+            effect: { capDimensions: { visual_layout: 0 }, capOverall: 4 },
+          });
+        }
+      }
+      return diags;
+    },
+  },
+
+  {
+    id: "chart.axis-unit-magnitude-mismatch",
+    source: "ava",
+    description: "Detects Y-axis declaring scaled units (万元/亿/GB/TB) while plotted series still use raw unscaled magnitudes (>=100,000).",
+    evaluate: ({ probe }) =>
+      withChartOption(probe.charts, (chart) => {
+        const opt = chart.optionSummary!;
+        const maxSeries = opt.series.reduce((m, s) => Math.max(m, s.maxValue ?? 0), 0);
+        if (maxSeries < 100_000) return [];
+        for (const yAxis of opt.axes.filter((a) => a.axis === "y" && a.name)) {
+          if (/(万元|亿元|GB|TB)/i.test(yAxis.name!)) {
+            return [
+              {
+                ruleId: "chart.axis-unit-magnitude-mismatch",
+                source: "ava",
+                severity: "soft",
+                dimension: "data_accuracy",
+                message: `图表 #${chart.index + 1} Y 轴单位标注为 "${yAxis.name}"，但绘制数值高达 ${maxSeries}（疑似未换算量级，相差千倍/万倍）`,
+                evidence: { chartIndex: chart.index, yAxisName: yAxis.name, maxSeries },
+                effect: { capDimensions: { data_accuracy: 1 }, capOverall: 3 },
+              },
+            ];
           }
         }
         return [];

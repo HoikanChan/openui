@@ -15,10 +15,9 @@ export interface TaskBundleInput {
 interface TargetFixture {
   fixtureId: string;
   overall: number;
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   feedback: string;
   visual_issues: VisualIssueTag[];
   screenshotPath: string | null;
@@ -47,10 +46,9 @@ export function writeTaskBundle(input: TaskBundleInput): void {
     return {
       fixtureId: score.fixtureId,
       overall: score.overall,
-      component_fit: score.component_fit,
-      data_completeness: score.data_completeness,
-      format_quality: score.format_quality,
-      layout_coherence: score.layout_coherence,
+      data_accuracy: score.data_accuracy,
+      intent_fulfillment: score.intent_fulfillment,
+      visual_layout: score.visual_layout,
       feedback: score.feedback,
       visual_issues: score.visual_issues ?? [],
       screenshotPath: score.screenshotPath ? `screenshots/${score.fixtureId}.png` : null,

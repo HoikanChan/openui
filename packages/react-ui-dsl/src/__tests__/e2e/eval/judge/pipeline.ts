@@ -1,7 +1,7 @@
 import type { VisualIssueTag } from "../types.ts";
 import { VISUAL_ISSUE_TAGS } from "../types.ts";
 import { buildJudgeSystemPrompt } from "./rubric.ts";
-import { auditInputSpec, evaluateDeterministic } from "./rules/index.ts";
+import { auditInputSpec, computeWeightedOverall, evaluateDeterministic } from "./rules/index.ts";
 import type {
   DeterministicAssessment,
   EnrichedJudgeScore,
@@ -11,10 +11,9 @@ import type {
 } from "./types.ts";
 
 interface RawLlmJudgeResponse {
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   overall: number;
   feedback: string;
   visual_issues?: unknown;
@@ -22,11 +21,13 @@ interface RawLlmJudgeResponse {
 }
 
 const TEXT_JUDGE_PREAMBLE = `
-[Grounded DOM & ECharts Probe Mode]
-No screenshot is attached for this pass. Instead, you are given ground-truth runtime measurements extracted directly from the rendered Chromium DOM, ECharts instances (getOption + ZRender displayList bounding boxes), L0 input specification audit tags, and extracted rendered facts.
-Treat the "Rendered Runtime Evidence" section as primary ground truth for what actually appeared on screen:
-- Never assume data appeared just because the DSL mentions a field; rely on the rendered visible text, table row count, chart series counts, rendered axis ticks, badges, and measured data coverage.
-- If you suspect a visual/layout issue that cannot be verified from the structured evidence alone (such as complex multi-chart composition, flat visual hierarchy, or subtle overlap/crowding), include "needs_visual_review": true as an additional boolean field in your JSON response so the pipeline escalates to a VLM screenshot check.
+[无 VLM 探针证据模式]
+你正在基于 Chromium 真实渲染采集的运行时证据进行评判（DOM 可见文本、每张表的行列与空列/占位符统计、卡片数量、数值单位折行检测、ECharts getOption() 序列与坐标轴、ZRender 实际图形数量）。
+请严格遵守：
+- 以“Rendered Runtime Evidence”为唯一渲染事实，不要因为 DSL 写了某字段就假定页面显示了。
+- [INFO] 提示为非阻断参考，结合业务上下文核实即可。
+- 严格执行 50/35/15 权重与核心短板熔断（data_accuracy <= 1 时总分 <= 3；intent_fulfillment == 0 时总分 <= 3）。
+- feedback 必须用简洁中文，只直接说错误点；无错则只写“无明显问题”。
 `.trim();
 
 function clamp(value: number, min: number, max: number): number {
@@ -152,25 +153,23 @@ function applyDeterministicGuardrails(
   raw: RawLlmJudgeResponse,
   assessment: DeterministicAssessment | null,
 ): {
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   overall: number;
   visual_issues: VisualIssueTag[];
   feedback: string;
 } {
-  let component_fit = clamp(raw.component_fit, 0, 3);
-  let data_completeness = clamp(raw.data_completeness, 0, 3);
-  let format_quality = clamp(raw.format_quality, 0, 3);
-  let layout_coherence = clamp(raw.layout_coherence, 0, 3);
+  let data_accuracy = clamp(raw.data_accuracy, 0, 3);
+  let intent_fulfillment = clamp(raw.intent_fulfillment, 0, 3);
+  let visual_layout = clamp(raw.visual_layout, 0, 3);
   let overall = clamp(raw.overall, 0, 10);
   const llmTags = normalizeVisualIssues(raw.visual_issues);
   const detTags = assessment?.visualIssues ?? [];
   const visual_issues = mergeTags(llmTags, detTags);
 
-  if (visual_issues.length > 0 && layout_coherence > 2) {
-    layout_coherence = 2;
+  if (visual_issues.length > 0 && visual_layout > 2) {
+    visual_layout = 2;
   }
 
   const diags: EvalDiagnostic[] = assessment?.diagnostics ?? [];
@@ -179,34 +178,51 @@ function applyDeterministicGuardrails(
     if (!eff) continue;
     if (eff.capOverall !== undefined) overall = Math.min(overall, eff.capOverall);
     if (eff.capDimensions) {
-      if (eff.capDimensions.component_fit !== undefined)
-        component_fit = Math.min(component_fit, eff.capDimensions.component_fit);
-      if (eff.capDimensions.data_completeness !== undefined)
-        data_completeness = Math.min(data_completeness, eff.capDimensions.data_completeness);
-      if (eff.capDimensions.format_quality !== undefined)
-        format_quality = Math.min(format_quality, eff.capDimensions.format_quality);
-      if (eff.capDimensions.layout_coherence !== undefined)
-        layout_coherence = Math.min(layout_coherence, eff.capDimensions.layout_coherence);
+      if (eff.capDimensions.data_accuracy !== undefined)
+        data_accuracy = Math.min(data_accuracy, eff.capDimensions.data_accuracy);
+      if (eff.capDimensions.intent_fulfillment !== undefined)
+        intent_fulfillment = Math.min(intent_fulfillment, eff.capDimensions.intent_fulfillment);
+      if (eff.capDimensions.visual_layout !== undefined)
+        visual_layout = Math.min(visual_layout, eff.capDimensions.visual_layout);
     }
   }
 
+  // Enforce core weakness gating (木桶短板熔断) so severe data/intent defects can never score 6-7+
+  const gatedCeiling = computeWeightedOverall({
+    data_accuracy,
+    intent_fulfillment,
+    visual_layout,
+  });
+  if (data_accuracy === 0) overall = Math.min(overall, 1);
+  else if (data_accuracy === 1) overall = Math.min(overall, 3);
+  if (intent_fulfillment === 0) overall = Math.min(overall, 3);
+  else if (intent_fulfillment === 1) overall = Math.min(overall, 5);
+  // Prevent LLM overall from drifting wildly above the gated weighted score
+  overall = Math.min(overall, Math.min(10, gatedCeiling + 1));
+
   const baseFeedback = (raw.feedback ?? "").trim();
+  const unmentionedDiags = diags.filter(
+    (d) =>
+      d.severity !== "info" &&
+      ((d.visualTag && !llmTags.includes(d.visualTag)) || d.effect?.capOverall !== undefined),
+  );
   const extraTagNote =
-    detTags.length > 0 && !detTags.every((t) => llmTags.includes(t))
-      ? ` [Probe verified: ${diags
-          .filter((d) => d.visualTag && !llmTags.includes(d.visualTag))
-          .map((d) => d.message)
-          .join("; ")}]`
-      : "";
+    unmentionedDiags.length > 0 && baseFeedback === "无明显问题"
+      ? unmentionedDiags.map((d) => d.message).join("；")
+      : unmentionedDiags.length > 0 && !detTags.every((t) => llmTags.includes(t))
+        ? `；[探针检出] ${unmentionedDiags
+            .filter((d) => d.visualTag && !llmTags.includes(d.visualTag))
+            .map((d) => d.message)
+            .join("；")}`
+        : "";
 
   return {
-    component_fit,
-    data_completeness,
-    format_quality,
-    layout_coherence,
+    data_accuracy,
+    intent_fulfillment,
+    visual_layout,
     overall,
     visual_issues,
-    feedback: `${baseFeedback}${extraTagNote}`.trim(),
+    feedback: `${baseFeedback === "无明显问题" && extraTagNote ? "" : baseFeedback}${extraTagNote}`.trim() || "无明显问题",
   };
 }
 
@@ -225,6 +241,7 @@ export async function evaluateFixtureWithPipeline(
 
   let assessment: DeterministicAssessment | null = null;
   let rulesDurationMs = 0;
+  const enableVlm = options.enableVlmEscalation === true;
   if (input.probe) {
     const t0 = Date.now();
     assessment = evaluateDeterministic(
@@ -244,7 +261,8 @@ export async function evaluateFixtureWithPipeline(
       },
       {
         customRules: options.customRules,
-        alwaysEscalateChartsToVlm: options.alwaysEscalateChartsToVlm,
+        enableVlmEscalation: enableVlm,
+        alwaysEscalateChartsToVlm: enableVlm && options.alwaysEscalateChartsToVlm,
       },
     );
     rulesDurationMs = Date.now() - t0;
@@ -292,10 +310,9 @@ export async function evaluateFixtureWithPipeline(
     const raw = parseLlmJudgeResponse(responseText, input.fixtureId);
     return {
       fixtureId: input.fixtureId,
-      component_fit: clamp(raw.component_fit, 0, 3),
-      data_completeness: clamp(raw.data_completeness, 0, 3),
-      format_quality: clamp(raw.format_quality, 0, 3),
-      layout_coherence: clamp(raw.layout_coherence, 0, 3),
+      data_accuracy: clamp(raw.data_accuracy, 0, 3),
+      intent_fulfillment: clamp(raw.intent_fulfillment, 0, 3),
+      visual_layout: clamp(raw.visual_layout, 0, 3),
       overall: clamp(raw.overall, 0, 10),
       feedback: raw.feedback ?? "",
       visual_issues: normalizeVisualIssues(raw.visual_issues),
@@ -326,6 +343,7 @@ export async function evaluateFixtureWithPipeline(
 
   const userText = buildGroundedUserText(input, assessment);
   const directToVlm =
+    enableVlm &&
     (!assessment || assessment.shouldEscalateToVlm) &&
     Boolean(input.screenshotPath) &&
     Boolean(options.vlmAdapter);
@@ -373,12 +391,13 @@ export async function evaluateFixtureWithPipeline(
   const escalateLowLayout = options.escalateOnLowLayoutScore ?? true;
   const l2VisualIssues = normalizeVisualIssues(textRaw.visual_issues);
   const shouldEscalateAfterL2 =
+    enableVlm &&
     Boolean(input.screenshotPath) &&
     Boolean(options.vlmAdapter) &&
     (textRaw.needs_visual_review === true ||
       (escalateLowLayout &&
-        (clamp(textRaw.layout_coherence, 0, 3) <= 1 ||
-          (l2VisualIssues.length > 0 && clamp(textRaw.layout_coherence, 0, 3) <= 2))));
+        (clamp(textRaw.visual_layout, 0, 3) <= 1 ||
+          (l2VisualIssues.length > 0 && clamp(textRaw.visual_layout, 0, 3) <= 2))));
 
   if (shouldEscalateAfterL2) {
     const vlmStart = Date.now();

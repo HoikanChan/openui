@@ -1,8 +1,8 @@
 import type { EvalContext, InputAuditResult, InputViolationTag } from "../types.ts";
 
 const UNIT_SUFFIX_RE =
-  /(Ms|Sec|Seconds|Minutes|Hours|Days|Pct|Percent|Ratio|Rate|Bytes|Byte|Kb|Mb|Gb|Tb|Kbps|Mbps|Gbps|Bps|Hz|Mhz|Ghz|Dbm|Db|Pps|Ber|Snr|Sinr|Rssi|Rtt|Watts|Temp|Celsius|Cny|Usd|Eur|Count|Num|Total|Size|Px|Port|Id|Devices|Alarms|Nodes|Items|Users|Rows|Records)$/i;
-const COUNT_PREFIX_RE = /^(total|num|count|active|online|offline|failed|passed)[A-Z]/;
+  /(Ms|Sec|Seconds|Minutes|Hours|Days|Pct|Percent|Ratio|Rate|Bytes|Byte|Kb|Mb|Gb|Tb|Kbps|Mbps|Gbps|Bps|Hz|Mhz|Ghz|Dbm|Db|Pps|Ber|Snr|Sinr|Rssi|Rtt|Watts|Temp|Celsius|Cny|Usd|Eur|Count|Num|Total|Size|Px|Port|Id|Devices|Alarms|Nodes|Items|Users|Rows|Records|Revenue|Sales|Price|Amount|Cost|Budget|Profit|Margin|Salary|Income|Score|Rating|Progress|Usage|Util|Utilization|Availability|Uptime|Sla|Actual|Target|Gap|Delta|Change|Growth|Health|Cpu|Memory|Disk|Bandwidth|Throughput|Traffic|Loss|Jitter|Load|Value|Avg|Mean|Min|Max|Sum|Median|P50|P95|P99)$/i;
+const COUNT_PREFIX_RE = /^(total|num|count|active|online|offline|failed|passed|avg|min|max|sum)[A-Z]/;
 
 const GENERIC_AMBIGUOUS_NAME_RE = /^[a-z]\d{1,2}$|^(f|p|c|v|x|y|col|field|val)_?\d+$/i;
 
@@ -10,8 +10,9 @@ const SENSITIVE_KEY_RE = /(password|passwd|pwd|secret|token|apikey|api_key|priva
 const SENSITIVE_VALUE_PATTERNS = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   /\bBearer\s+[A-Za-z0-9._+/=-]{16,}(?=\s|$|["',;)])/i,
-  /\b1[3-9]\d{9}\b/,
 ];
+const PHONE_KEY_RE = /(phone|mobile|tel|contact|cell)/i;
+const PHONE_VALUE_RE = /^1[3-9]\d{9}$/;
 
 const MIXED_UNIT_RE = /^\s*-?\d+(?:\.\d+)?\s*(B|KB|MB|GB|TB|PB|bps|Kbps|Mbps|Gbps|ms|s|min|h|%|元|万元|亿元)\s*$/i;
 
@@ -104,7 +105,10 @@ export function auditInputSpec(
     if (typeof val === "string") {
       const trimmed = val.trim();
       if (trimmed && !/\[REDACTED\]|\*{3,}/.test(trimmed)) {
-        if (SENSITIVE_VALUE_PATTERNS.some((re) => re.test(trimmed))) {
+        if (
+          SENSITIVE_VALUE_PATTERNS.some((re) => re.test(trimmed)) ||
+          (PHONE_KEY_RE.test(key) && PHONE_VALUE_RE.test(trimmed))
+        ) {
           sensitiveFields.add(key || trimmed.slice(0, 16));
         }
       }

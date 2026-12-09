@@ -22,10 +22,9 @@ type EvalDiagnostic = {
 
 type JudgeScore = {
   fixtureId: string;
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   overall: number;
   feedback: string;
   visual_issues?: string[];
@@ -167,10 +166,9 @@ function JudgeScorePanel({ score }: { score: JudgeScore }) {
           ))}
         </ul>
       ) : null}
-      <ScoreBar label="Component fit" value={score.component_fit} max={3} />
-      <ScoreBar label="Data completeness" value={score.data_completeness} max={3} />
-      <ScoreBar label="Format quality" value={score.format_quality} max={3} />
-      <ScoreBar label="Layout coherence" value={score.layout_coherence} max={3} />
+      <ScoreBar label="数据正确与完整 (50%)" value={score.data_accuracy} max={3} />
+      <ScoreBar label="意图遵从 (35%)" value={score.intent_fulfillment} max={3} />
+      <ScoreBar label="布局排版 (15%)" value={score.visual_layout} max={3} />
     </details>
   );
 }

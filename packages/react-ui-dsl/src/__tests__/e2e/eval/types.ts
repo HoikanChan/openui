@@ -13,10 +13,9 @@ export type VisualIssueTag = (typeof VISUAL_ISSUE_TAGS)[number];
 
 export interface JudgeScore {
   fixtureId: string;
-  component_fit: number;
-  data_completeness: number;
-  format_quality: number;
-  layout_coherence: number;
+  data_accuracy: number;
+  intent_fulfillment: number;
+  visual_layout: number;
   overall: number;
   feedback: string;
   visual_issues: VisualIssueTag[];
@@ -127,7 +126,7 @@ export interface CorrectionEntry {
   score_corrections?: Partial<
     Pick<
       JudgeScore,
-      "component_fit" | "data_completeness" | "format_quality" | "layout_coherence" | "overall"
+      "data_accuracy" | "intent_fulfillment" | "visual_layout" | "overall"
     >
   >;
   text_feedback?: string;

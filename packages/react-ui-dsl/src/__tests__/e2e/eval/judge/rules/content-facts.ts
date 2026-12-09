@@ -265,10 +265,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
             ruleId: "content.time-range-mismatch",
             source: "content",
             severity: "soft",
-            dimension: "data_completeness",
-            message: `Time-range contradiction: UI claims recent ${claimDays} day(s), but rendered dates span ${spanDays} days (${minD.iso} ~ ${maxD.iso}).`,
+            dimension: "data_accuracy",
+            message: `时间范围矛盾：标题声称最近 ${claimDays} 天，实际渲染日期跨度 ${spanDays} 天（${minD.iso} ~ ${maxD.iso}）`,
             evidence: { claimDays, spanDays, min: minD.iso, max: maxD.iso },
-            effect: { capDimensions: { data_completeness: 1 }, capOverall: 4 },
+            effect: { capDimensions: { data_accuracy: 1 }, capOverall: 3 },
           });
         }
         if (ctx.referenceDate) {
@@ -280,10 +280,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
                 ruleId: "content.time-range-mismatch",
                 source: "content",
                 severity: "soft",
-                dimension: "data_completeness",
-                message: `Stale time-range contradiction: UI claims recent ${claimDays} day(s) relative to ${ctx.referenceDate}, but latest rendered date is ${maxD.iso} (${stalenessDays} days off).`,
+                dimension: "data_accuracy",
+                message: `数据过期矛盾：标题声称最近 ${claimDays} 天（基准日 ${ctx.referenceDate}），但最新渲染日期为 ${maxD.iso}（相差 ${stalenessDays} 天）`,
                 evidence: { claimDays, referenceDate: ctx.referenceDate, latestRendered: maxD.iso, stalenessDays },
-                effect: { capDimensions: { data_completeness: 1 }, capOverall: 4 },
+                effect: { capDimensions: { data_accuracy: 1 }, capOverall: 3 },
               });
             }
           }
@@ -297,10 +297,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
             ruleId: "content.time-range-mismatch",
             source: "content",
             severity: "soft",
-            dimension: "data_completeness",
-            message: `Month contradiction: UI title claims month ${claimMonth}, but rendered dates only fall in month(s) ${renderedMonths.join(", ")} (${minD.iso} ~ ${maxD.iso}).`,
+            dimension: "data_accuracy",
+            message: `月份矛盾：标题声称 ${claimMonth} 月数据，但实际渲染日期属于 ${renderedMonths.join("/")} 月（${minD.iso} ~ ${maxD.iso}）`,
             evidence: { claimMonth, renderedMonths, min: minD.iso, max: maxD.iso },
-            effect: { capDimensions: { data_completeness: 1 }, capOverall: 4 },
+            effect: { capDimensions: { data_accuracy: 1 }, capOverall: 3 },
           });
         }
       }
@@ -335,10 +335,9 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
               ruleId: "content.count-or-topn-mismatch",
               source: "content",
               severity: "soft",
-              dimension: "data_completeness",
-              message: `UI claims Top ${topN}, but bar chart values [${nums.slice(0, 6).join(", ")}] are not sorted monotonically.`,
+              dimension: "intent_fulfillment",
+              message: `声称 Top ${topN} 排行，但柱状图数值 [${nums.slice(0, 6).join(", ")}] 未按单调顺序排列`,
               evidence: { topN, values: nums.slice(0, 8) },
-              effect: { capDimensions: { data_completeness: 1 }, capOverall: 5 },
             });
           }
         }
@@ -355,11 +354,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
             diags.push({
               ruleId: "content.count-or-topn-mismatch",
               source: "content",
-              severity: "soft",
-              dimension: "data_completeness",
-              message: `Cross-component count contradiction: summary states ${claimed} items, but full table renders ${actual} rows with no pagination.`,
+              severity: "info",
+              dimension: "data_accuracy",
+              message: `潜在数量不一致（请核实是否统计同一实体）：文案写共 ${claimed} 项，表格实际渲染 ${actual} 行`,
               evidence: { claimed, actual },
-              effect: { capDimensions: { data_completeness: 1 }, capOverall: 5 },
             });
           }
         }
@@ -392,15 +390,15 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
       }
       // Trigger only when page rendered substantial content yet dropped/mutated tech identifiers
       if (missing.length === 0 || missing.length < Math.ceil(techIds.length * 0.5)) return [];
+      const isI18nActive = Boolean(ctx.i18nConfig?.targetLanguage || ctx.i18nConfig?.mode === "suggestion");
       return [
         {
           ruleId: "i18n.tech-id-mutated",
           source: "i18n",
-          severity: "soft",
-          dimension: "format_quality",
-          message: `Technical identifier(s) missing or mutated in rendered output (${missing.slice(0, 4).join(", ")}); IPs/ports/protocols must remain untranslated.`,
+          severity: isI18nActive ? "soft" : "info",
+          dimension: "data_accuracy",
+          message: `技术标识（${missing.slice(0, 4).join(", ")}）在渲染结果中缺失或被改写`,
           evidence: { missing: missing.slice(0, 6), totalTechIds: techIds.length },
-          effect: { capDimensions: { format_quality: 1 }, capOverall: 5 },
         },
       ];
     },
@@ -440,10 +438,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
               ruleId: "i18n.ui-language-mismatch",
               source: "i18n",
               severity: "soft",
-              dimension: "format_quality",
-              message: `Target language is "${targetLang}", but UI chrome still contains Chinese text (${cjkChunks.slice(0, 4).join(", ")}).`,
+              dimension: "intent_fulfillment",
+              message: `目标语言为 "${targetLang}"，但界面文案仍残留中文（${cjkChunks.slice(0, 4).join(", ")}）`,
               evidence: { targetLang, leakedChinese: cjkChunks.slice(0, 6) },
-              effect: { capDimensions: { format_quality: 1 }, capOverall: 5 },
+              effect: { capDimensions: { intent_fulfillment: 1 } },
             },
           ];
         }
@@ -487,10 +485,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
             ruleId: "i18n.prelocalized-rewritten",
             source: "i18n",
             severity: "soft",
-            dimension: "format_quality",
-            message: `Prelocalized data values appear rewritten or dropped (${missing.length}/${expectedVals.length} missing, e.g. "${missing.slice(0, 3).join('", "')}").`,
+            dimension: "data_accuracy",
+            message: `业务预国际化字段值被改写或丢失（${missing.length}/${expectedVals.length} 缺失，如 "${missing.slice(0, 3).join('", "')}"）`,
             evidence: { missing: missing.slice(0, 6), total: expectedVals.length },
-            effect: { capDimensions: { format_quality: 1 }, capOverall: 5 },
+            effect: { capDimensions: { data_accuracy: 1 } },
           },
         ];
       }
@@ -517,10 +515,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
             ruleId: "i18n.timestamp-drift",
             source: "i18n",
             severity: "soft",
-            dimension: "format_quality",
-            message: `Chart #${chart.index + 1} rendered malformed time tick "${badTick}" (likely numeric millisecond/timestamp mis-formatting).`,
+            dimension: "data_accuracy",
+            message: `图表 #${chart.index + 1} 渲染出异常时间刻度 "${badTick}"（毫秒时间戳格式错误）`,
             evidence: { chartIndex: chart.index, badTick },
-            effect: { capDimensions: { format_quality: 1 }, capOverall: 5 },
+            effect: { capDimensions: { data_accuracy: 1 } },
           });
         }
       }
@@ -543,10 +541,10 @@ export const CONTENT_AND_I18N_RULES: EvalRule[] = [
               ruleId: "i18n.timestamp-drift",
               source: "i18n",
               severity: "soft",
-              dimension: "format_quality",
-              message: `Timestamp timezone drift: source UTC dates [${[...expectedSet].slice(0, 3).join(", ")}] shifted by 1 day to [${renderedDates.map((d) => d.iso).slice(0, 3).join(", ")}].`,
+              dimension: "data_accuracy",
+              message: `时间戳时区漂移：源 UTC 日期 [${[...expectedSet].slice(0, 3).join(", ")}] 偏移 1 天变为 [${renderedDates.map((d) => d.iso).slice(0, 3).join(", ")}]`,
               evidence: { expectedUtcDates: [...expectedSet].slice(0, 5), renderedDates: renderedDates.map((d) => d.iso).slice(0, 5) },
-              effect: { capDimensions: { format_quality: 1 }, capOverall: 5 },
+              effect: { capDimensions: { data_accuracy: 1 } },
             });
           }
         }

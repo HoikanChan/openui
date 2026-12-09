@@ -1,34 +1,28 @@
 import type { FailingPattern, JudgeScore, VisualIssueTag } from "./types.ts";
 
-type Dimension = "component_fit" | "data_completeness" | "format_quality" | "layout_coherence";
+type Dimension = "data_accuracy" | "intent_fulfillment" | "visual_layout";
 
 const DIMENSION_META: Record<
   Dimension,
   { pattern: string; likely_cause: string; agent_hint: string }
 > = {
-  component_fit: {
-    pattern: "Poor component selection",
-    likely_cause: "The prompt or schema does not guide the model toward appropriate component types for the data shape.",
+  data_accuracy: {
+    pattern: "Data accuracy or completeness defect",
+    likely_cause: "Rendered values are missing, fabricated, empty-state, mismatched in count/scale, or leaking raw error tokens.",
     agent_hint:
-      "Review the component selection logic in the DSL generation prompt. Add examples or explicit rules for when to use Table vs Card vs Chart.",
+      "Verify data paths, table columns, chart series bindings, and aggregation logic so all important source values render accurately.",
   },
-  data_completeness: {
-    pattern: "Missing data fields",
-    likely_cause: "The model omits fields from the data model, possibly due to prompt length limits or unclear field importance signals.",
+  intent_fulfillment: {
+    pattern: "User intent or visualization mismatch",
+    likely_cause: "The rendered component or chart fails to answer the user's request clearly or uses an unsuitable visual encoding.",
     agent_hint:
-      "Ensure all top-level data model fields are mentioned in the DSL. Update the prompt to explicitly require including all provided fields.",
+      "Align component choice, chart encoding, filters, and semantic indicators directly with the user prompt and data shape.",
   },
-  format_quality: {
-    pattern: "Poor value formatting",
-    likely_cause: "Dates, numbers, or currency values are not being formatted by the DSL, possibly because FormatDate/FormatNumber are not used.",
+  visual_layout: {
+    pattern: "Visual layout or readability issue",
+    likely_cause: "Rendered elements overlap, clip, proliferate excessively (e.g. 20 cards), or break value-unit alignment.",
     agent_hint:
-      "Check that FormatDate, FormatNumber, and FormatBytes are applied where appropriate. Update the prompt to require explicit formatting for numeric and date fields.",
-  },
-  layout_coherence: {
-    pattern: "Incoherent layout",
-    likely_cause: "The model produces layouts that do not organize information logically, possibly missing grouping or hierarchy cues.",
-    agent_hint:
-      "Consider adding layout guidance to the prompt. Use VLayout, HLayout, or Tabs to group related fields.",
+      "Improve layout grouping, switch excessive cards to a Table/List, and prevent text overlap or value-unit line breaks.",
   },
 };
 
@@ -69,10 +63,9 @@ const VISUAL_ISSUE_META: Record<
 };
 
 const LOW_SCORE_THRESHOLD: Record<Dimension, number> = {
-  component_fit: 1,
-  data_completeness: 1,
-  format_quality: 1,
-  layout_coherence: 1,
+  data_accuracy: 1,
+  intent_fulfillment: 1,
+  visual_layout: 1,
 };
 
 const OVERALL_LOW_THRESHOLD = 5;
@@ -107,7 +100,7 @@ export function aggregateFailingPatterns(scores: JudgeScore[]): FailingPattern[]
     if (affected.length === 0) continue;
 
     const avgImpact =
-      affected.reduce((sum, score) => sum + Math.max(0, 3 - score.layout_coherence), 0) / affected.length;
+      affected.reduce((sum, score) => sum + Math.max(0, 3 - score.visual_layout), 0) / affected.length;
 
     patterns.push({
       pattern: meta.pattern,
@@ -142,7 +135,7 @@ export function aggregateFailingPatterns(scores: JudgeScore[]): FailingPattern[]
 }
 
 function findDominantWeakDimension(scores: JudgeScore[]): Dimension | null {
-  const dims: Dimension[] = ["component_fit", "data_completeness", "format_quality", "layout_coherence"];
+  const dims: Dimension[] = ["data_accuracy", "intent_fulfillment", "visual_layout"];
   let worstDim: Dimension | null = null;
   let lowestAvg = Infinity;
 

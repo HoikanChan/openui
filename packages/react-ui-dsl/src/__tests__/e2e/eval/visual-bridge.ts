@@ -82,6 +82,7 @@ interface BridgeCase {
   id: string;
   component: string;
   prompt: string;
+  evalHints?: string[];
   dataModel: Record<string, unknown>;
   dsl: string;
   langsmithRunId?: string;
@@ -183,13 +184,17 @@ function loadFromAbMetrics(metricsPath: string, fixturesDir: string): LoadedBrid
   for (const fx of metrics.fixtures ?? []) {
     const fixtureFile = resolve(fixturesDir, `${fx.id}.json`);
     let prompt = "";
+    let evalHints: string[] | undefined;
     let dataModel: Record<string, unknown> = {};
     if (existsSync(fixtureFile)) {
       const parsed = JSON.parse(readFileSync(fixtureFile, "utf-8")) as {
-        meta?: { prompt?: string };
+        meta?: { prompt?: string; evalHints?: string[] };
         data?: unknown;
       };
       prompt = parsed.meta?.prompt ?? "";
+      if (Array.isArray(parsed.meta?.evalHints) && parsed.meta.evalHints.length > 0) {
+        evalHints = parsed.meta.evalHints;
+      }
       if (parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)) {
         dataModel = parsed.data as Record<string, unknown>;
       }
@@ -200,6 +205,7 @@ function loadFromAbMetrics(metricsPath: string, fixturesDir: string): LoadedBrid
       id: fx.id,
       component: `ab-${metrics.arm ?? "unknown"}:${fx.status ?? "NONE"}`,
       prompt,
+      evalHints,
       dataModel,
       dsl,
       langsmithRunId: fx.langsmithRunId,
@@ -404,6 +410,9 @@ async function main(): Promise<void> {
     dataModel: Record<string, unknown>;
     screenshotPath: string | null;
     probe?: ProbeSnapshot | null;
+    evalHints?: string[];
+    userInput?: string;
+    referenceDate?: string;
   }> = [];
   const failedScores: JudgeScore[] = [];
 
@@ -426,6 +435,9 @@ async function main(): Promise<void> {
       dataModel: item.dataModel,
       screenshotPath: cap.screenshotPath,
       probe: cap.probe,
+      evalHints: item.evalHints,
+      userInput: item.prompt,
+      referenceDate: process.env["EVAL_REFERENCE_DATE"],
     });
   }
 
@@ -437,8 +449,7 @@ async function main(): Promise<void> {
       ? await judgeFixturesIncremental(judgeInputs, async (score) => {
           console.log(
             `[visual-bridge] judged ${score.fixtureId}: overall=${score.overall}/10 ` +
-              `(fit=${score.component_fit}, data=${score.data_completeness}, ` +
-              `fmt=${score.format_quality}, layout=${score.layout_coherence})`,
+              `(data=${score.data_accuracy}, intent=${score.intent_fulfillment}, layout=${score.visual_layout})`,
           );
         })
       : [];
@@ -500,10 +511,9 @@ async function main(): Promise<void> {
       fixtureId: s.fixtureId,
       renderPassed: renderMap[s.fixtureId]?.passed ?? false,
       overall: s.overall,
-      component_fit: s.component_fit,
-      data_completeness: s.data_completeness,
-      format_quality: s.format_quality,
-      layout_coherence: s.layout_coherence,
+      data_accuracy: s.data_accuracy,
+      intent_fulfillment: s.intent_fulfillment,
+      visual_layout: s.visual_layout,
       visual_issues: s.visual_issues,
       feedback: s.feedback,
       screenshotPath: s.screenshotPath,

@@ -3,10 +3,9 @@ import type { JudgeScore, VisualIssueTag } from "../types.ts";
 export type DiagnosticSeverity = "hard" | "soft" | "info";
 
 export type DiagnosticDimension =
-  | "component_fit"
-  | "data_completeness"
-  | "format_quality"
-  | "layout_coherence";
+  | "data_accuracy"
+  | "intent_fulfillment"
+  | "visual_layout";
 
 export type DiagnosticSource =
   | "input"
@@ -109,6 +108,8 @@ export interface ChartProbeData {
     dataGraphicCount: number;
     lineGraphicCount?: number;
     symbolGraphicCount?: number;
+    barGraphicCount?: number;
+    sectorGraphicCount?: number;
     renderedAxisTicks?: string[];
     textBoxes: TextBox[];
   };
@@ -143,10 +144,29 @@ export interface VerticalStackMetrics {
 export interface TableColumnProbe {
   header: string;
   nonEmptyCount: number;
+  /** Number of cells showing explicit standard missing-value placeholders like '-' or '—'. */
+  placeholderCount?: number;
+  /** Number of truly blank cells (empty string, neither value nor '-' placeholder). */
+  blankCount?: number;
   totalCells: number;
   widthPx: number;
   textAligns: string[];
   sampleValues: string[];
+}
+
+export interface TableInstanceProbe {
+  index: number;
+  dataRowCount: number;
+  hasEmptyState: boolean;
+  emptyStateText?: string;
+  headers: string[];
+}
+
+export interface SplitValueUnitProbe {
+  text: string;
+  valuePart: string;
+  unitPart: string;
+  deltaY: number;
 }
 
 export interface BadgeProbe {
@@ -171,12 +191,20 @@ export interface LowContrastProbe {
 }
 
 export interface LayoutAnomalyProbe {
+  cardCount?: number;
   orphanGridRows: number;
   maxSiblingHeightRatio: number;
   emptyCardShellCount: number;
   duplicateBlockTexts: string[];
   overloadedCardFieldCounts: number[];
   squishedTableColumns: Array<{ header: string; widthPx: number; avgLineCount: number }>;
+  squeezedSideBySideTables?: Array<{
+    columnCount: number;
+    widthPx: number;
+    rootWidthPx: number;
+    siblingCount: number;
+  }>;
+  splitValueUnits?: SplitValueUnitProbe[];
   unregisteredFragments: string[];
   actionButtonTexts: string[];
   flatTypography?: boolean;
@@ -195,6 +223,7 @@ export interface ProbeSnapshot {
     dataRowCount: number;
     emptyStateCount: number;
     emptyStateTexts: string[];
+    tables?: TableInstanceProbe[];
     columns?: TableColumnProbe[];
     paginationTotal?: number | null;
   };
@@ -203,6 +232,7 @@ export interface ProbeSnapshot {
     loadedImageCount: number;
     brokenImageCount: number;
     interactiveControlCount: number;
+    largeSvgCount?: number;
   };
   badges?: BadgeProbe[];
   truncatedTexts?: TruncatedTextProbe[];
@@ -307,10 +337,9 @@ export interface DeterministicAssessment {
   shouldEscalateToVlm: boolean;
   escalationReasons: string[];
   deterministicScore: {
-    component_fit: number;
-    data_completeness: number;
-    format_quality: number;
-    layout_coherence: number;
+    data_accuracy: number;
+    intent_fulfillment: number;
+    visual_layout: number;
     overall: number;
     feedback: string;
   };
@@ -352,6 +381,8 @@ export interface TieredJudgeOptions {
   textAdapter?: LlmJudgeAdapter;
   vlmAdapter?: LlmJudgeAdapter;
   customRules?: EvalRule[];
+  /** Enable L3 VLM screenshot escalation in tiered mode. Defaults to false (no-VLM L1+L2 pipeline). */
+  enableVlmEscalation?: boolean;
   alwaysEscalateChartsToVlm?: boolean;
   escalateOnLowLayoutScore?: boolean;
 }

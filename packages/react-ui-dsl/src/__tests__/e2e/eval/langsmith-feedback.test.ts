@@ -81,12 +81,11 @@ describe("langsmith-feedback", () => {
 
     const score: JudgeScore = {
       fixtureId: "card-kpi",
-      component_fit: 3,
-      data_completeness: 3,
-      format_quality: 2,
-      layout_coherence: 3,
+      data_accuracy: 3,
+      intent_fulfillment: 3,
+      visual_layout: 2,
       overall: 8.25,
-      feedback: "clean cards, slight crowding",
+      feedback: "卡片略拥挤",
       visual_issues: ["crowded"],
       screenshotPath: pngPath,
       degraded: false,
@@ -110,14 +109,14 @@ describe("langsmith-feedback", () => {
     expect(multipartBodyText).toContain(".rendered_page.png");
     expect(multipartBodyText).toContain("Content-Type: image/png");
 
-    // 6 numeric metrics + visual_issues + 2 session summaries (visual_overall_avg, render_pass_rate)
-    expect(feedbackPosts).toHaveLength(9);
+    // 5 numeric metrics + visual_issues + 2 session summaries (visual_overall_avg, render_pass_rate)
+    expect(feedbackPosts).toHaveLength(8);
     expect(feedbackPosts[0]?.url).toBe("https://api.smith.langchain.com/api/v1/feedback");
     expect(feedbackPosts[0]?.headers["x-api-key"]).toBe("ls-secret");
     expect(feedbackPosts[0]?.headers["X-Tenant-Id"]).toBe("ws-7");
 
     const overallCall = feedbackPosts.find((c) => c.body["key"] === "visual_overall");
-    expect(overallCall?.body["comment"]).toBe("clean cards, slight crowding");
+    expect(overallCall?.body["comment"]).toBe("卡片略拥挤");
 
     const summaryAvg = feedbackPosts.find((c) => c.body["key"] === "visual_overall_avg");
     expect(summaryAvg?.body).toEqual({

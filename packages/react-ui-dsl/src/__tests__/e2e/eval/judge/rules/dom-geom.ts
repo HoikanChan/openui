@@ -50,7 +50,7 @@ export function detectTextOverlaps(boxes: TextBox[], minOverlapRatio = 0.18): Ov
       const inter = interW * interH;
       const minArea = Math.min(areaA, b.width * b.height);
       const ratio = minArea > 0 ? inter / minArea : 0;
-      const isCrossOverlap = interW >= 8 && interH >= 8;
+      const isCrossOverlap = interW >= 14 && interH >= 14 && ratio >= 0.12;
       if (ratio >= minOverlapRatio || isCrossOverlap) {
         pairs.push({ a, b, overlapRatio: Number(ratio.toFixed(2)) });
       }
@@ -295,8 +295,8 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "dom.render-error",
           source: "dom",
           severity: "hard",
-          dimension: "layout_coherence",
-          message: `Render error encountered: ${probe.renderErrorText || "preview error banner shown"}.`,
+          dimension: "data_accuracy",
+          message: `页面渲染报错：${probe.renderErrorText || "显示错误提示条"}`,
           evidence: { renderErrorText: probe.renderErrorText },
           effect: { shortCircuit: "crash" },
         });
@@ -306,9 +306,9 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "dom.render-error",
           source: "dom",
           severity: "hard",
-          dimension: "layout_coherence",
+          dimension: "visual_layout",
           visualTag: "clipped",
-          message: `Rendered container collapsed (${Math.round(probe.containerRect.width)}x${Math.round(probe.containerRect.height)}px).`,
+          message: `渲染容器尺寸塌陷（${Math.round(probe.containerRect.width)}x${Math.round(probe.containerRect.height)}px）`,
           evidence: { containerRect: probe.containerRect },
           effect: { shortCircuit: "crash" },
         });
@@ -318,8 +318,8 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "dom.render-error",
           source: "console",
           severity: "hard",
-          dimension: "layout_coherence",
-          message: `Uncaught runtime error(s) during render: ${probe.pageErrors.slice(0, 2).join(" | ")}`,
+          dimension: "data_accuracy",
+          message: `页面运行时抛出未捕获异常：${probe.pageErrors.slice(0, 2).join(" | ")}`,
           evidence: { pageErrors: probe.pageErrors.slice(0, 5) },
           effect: { shortCircuit: "crash" },
         });
@@ -346,9 +346,9 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "dom.blank-render",
             source: "dom",
             severity: "hard",
-            dimension: "data_completeness",
+            dimension: "data_accuracy",
             visualTag: "whitespace-imbalance",
-            message: "Rendered UI is completely blank (no visible text, media, controls, or drawn chart elements).",
+            message: "页面完全白屏（无可见文本、控件或图表图形）",
             evidence: {
               visibleTextLength: probe.visibleTextLength,
               chartCount: probe.charts.length,
@@ -374,8 +374,8 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "dom.broken-image",
           source: "dom",
           severity: "soft",
-          dimension: "layout_coherence",
-          message: `${broken} image element(s) failed to load (broken image with naturalWidth=0).`,
+          dimension: "visual_layout",
+          message: `${broken} 张图片加载失败（破图）`,
           evidence: { brokenImageCount: broken, totalImages: probe.mediaStats?.imageCount },
         },
       ];
@@ -392,10 +392,12 @@ export const DOM_GEOM_RULES: EvalRule[] = [
       const tokens = extractSalientDataTokens(dataModel);
       if (tokens.length === 0) return [];
 
+      const emptySubTables = (probe.tableStats.tables ?? []).filter((t) => t.hasEmptyState && t.dataRowCount === 0);
       const hasEmptyTable =
         probe.tableStats.tableCount > 0 &&
-        probe.tableStats.dataRowCount === 0 &&
-        (probe.tableStats.emptyStateCount > 0 || probe.emptyIndicatorTexts.length > 0);
+        ((probe.tableStats.dataRowCount === 0 &&
+          (probe.tableStats.emptyStateCount > 0 || probe.emptyIndicatorTexts.length > 0)) ||
+          emptySubTables.length > 0);
 
       const hasStandaloneEmptyState =
         probe.emptyIndicatorTexts.length > 0 &&
@@ -403,19 +405,23 @@ export const DOM_GEOM_RULES: EvalRule[] = [
         !hasAnyNonEmptyChartVisual(probe.charts);
 
       if (hasEmptyTable || hasStandaloneEmptyState) {
+        const isPartialEmptySubTable = emptySubTables.length > 0 && probe.tableStats.dataRowCount > 0;
+        const emptyHeaders = emptySubTables[0]?.headers?.slice(0, 4).join("/");
         return [
           {
             ruleId: "dom.empty-state-with-data",
             source: "dom",
             severity: "hard",
-            dimension: "data_completeness",
-            message: `Rendered empty state (${probe.emptyIndicatorTexts.slice(0, 3).join(", ") || "empty table"}) despite ${tokens.length} non-empty business value(s) in dataModel.`,
+            dimension: "data_accuracy",
+            message: isPartialEmptySubTable
+              ? `页面存在空表格（表 #${emptySubTables[0]!.index + 1}${emptyHeaders ? ` [${emptyHeaders}]` : ""} 显示空态 No data），而源数据模型包含非空数据`
+              : `源数据包含 ${tokens.length} 项非空业务值，但页面渲染为空态（${probe.emptyIndicatorTexts.slice(0, 3).join(", ") || "空表格"}）`,
             evidence: {
               emptyIndicators: probe.emptyIndicatorTexts.slice(0, 5),
               tableStats: probe.tableStats,
               salientDataTokens: tokens.length,
             },
-            effect: { shortCircuit: "missing-data" },
+            effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
           },
         ];
       }
@@ -447,10 +453,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "dom.data-surface-coverage",
             source: "dom",
             severity: "hard",
-            dimension: "data_completeness",
-            message: `0/${cov.totalCount} salient dataModel values appeared in rendered DOM or charts (missing e.g. ${cov.missingSamples.slice(0, 4).join(", ")}).`,
+            dimension: "data_accuracy",
+            message: `源数据 0/${cov.totalCount} 项关键值出现在页面上（如缺失 ${cov.missingSamples.slice(0, 4).join(", ")}）`,
             evidence: cov,
-            effect: { shortCircuit: "missing-data" },
+            effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
           },
         ];
       }
@@ -466,8 +472,8 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "dom.data-surface-coverage",
             source: "dom",
             severity: "soft",
-            dimension: "data_completeness",
-            message: `Low rendered data coverage: only ${cov.matchedCount}/${cov.totalCount} (${Math.round(cov.ratio * 100)}%) salient values surfaced (missing e.g. ${cov.missingSamples.slice(0, 4).join(", ")}).`,
+            dimension: "data_accuracy",
+            message: `页面数据覆盖率偏低：仅展示 ${cov.matchedCount}/${cov.totalCount}（${Math.round(cov.ratio * 100)}%，如缺失 ${cov.missingSamples.slice(0, 4).join(", ")}）`,
             evidence: cov,
           },
         ];
@@ -503,10 +509,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "dom.error-or-placeholder-tokens",
           source: "dom",
           severity: "soft",
-          dimension: "format_quality",
-          message: `Rendered output exposes raw runtime error token(s): ${badMatches.join(", ")}.`,
+          dimension: "data_accuracy",
+          message: `页面暴露程序错误字面量：${badMatches.join("、")}`,
           evidence: { tokens: badMatches },
-          effect: { capDimensions: { format_quality: 1 } },
+          effect: { capDimensions: { data_accuracy: 0 }, capOverall: 2 },
         },
       ];
     },
@@ -582,14 +588,16 @@ export const DOM_GEOM_RULES: EvalRule[] = [
       }
 
       if (issues.length === 0) return [];
+      const hasRawEpoch = Boolean(rawEpoch && rawEpoch.length > 0);
       return [
         {
           ruleId: "format.raw-unformatted-values",
           source: "dom",
-          severity: "soft",
-          dimension: "format_quality",
-          message: `Unformatted raw values detected in rendered output: ${issues.join("; ")}.`,
+          severity: hasRawEpoch ? "soft" : "info",
+          dimension: "data_accuracy",
+          message: `页面存在未格式化的原始值：${issues.join("；")}`,
           evidence: { issues },
+          ...(hasRawEpoch ? { effect: { capDimensions: { data_accuracy: 1 }, capOverall: 4 } } : {}),
         },
       ];
     },
@@ -610,10 +618,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
               ruleId: "echarts.empty-or-blank-chart",
               source: "echarts",
               severity: "hard",
-              dimension: "data_completeness",
-              message: `Chart #${chart.index + 1} has 0 series configured.`,
+              dimension: "data_accuracy",
+              message: `图表 #${chart.index + 1} 未配置任何数据序列（0 series）`,
               evidence: { chartIndex: chart.index },
-              effect: { shortCircuit: "missing-data" },
+              effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
             });
             continue;
           }
@@ -624,15 +632,15 @@ export const DOM_GEOM_RULES: EvalRule[] = [
               ruleId: "echarts.empty-or-blank-chart",
               source: "echarts",
               severity: "hard",
-              dimension: "data_completeness",
-              message: `Chart #${chart.index + 1} has 0 valid numeric data points across ${series.length} series (declared=${totalDeclared}); chart canvas is empty.`,
+              dimension: "data_accuracy",
+              message: `图表 #${chart.index + 1} 无任何有效数值点（0/${totalDeclared}），画布为空`,
               evidence: {
                 chartIndex: chart.index,
                 seriesCount: series.length,
                 totalDeclared,
                 nonNumericSamples: series.flatMap((s) => s.nonNumericStringSamples).slice(0, 5),
               },
-              effect: { shortCircuit: "missing-data" },
+              effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
             });
             continue;
           }
@@ -646,10 +654,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "echarts.empty-or-blank-chart",
             source: "echarts",
             severity: "hard",
-            dimension: "data_completeness",
-            message: `Chart #${chart.index + 1} canvas is visually blank (non-empty pixel ratio ${(chart.canvasStats.nonEmptyPixelRatio * 100).toFixed(3)}%).`,
+            dimension: "data_accuracy",
+            message: `图表 #${chart.index + 1} 画布视觉完全空白（非空像素占比 ${(chart.canvasStats.nonEmptyPixelRatio * 100).toFixed(3)}%）`,
             evidence: { chartIndex: chart.index, canvasStats: chart.canvasStats },
-            effect: { shortCircuit: "missing-data" },
+            effect: { shortCircuit: "missing-data", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
           });
         }
       }
@@ -672,10 +680,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "echarts.non-numeric-dirty-values",
             source: "echarts",
             severity: "hard",
-            dimension: "format_quality",
-            message: `Chart #${chart.index + 1} series contains non-numeric string value(s) (${badSamples.slice(0, 4).join(", ")}) which ECharts cannot plot.`,
+            dimension: "data_accuracy",
+            message: `图表 #${chart.index + 1} 序列传入带单位/非数字脏字符串（${badSamples.slice(0, 4).join(", ")}），无法正常绘图`,
             evidence: { chartIndex: chart.index, badSamples: badSamples.slice(0, 6) },
-            effect: { shortCircuit: "dirty-chart" },
+            effect: { shortCircuit: "dirty-chart", capDimensions: { data_accuracy: 0 }, capOverall: 1 },
           });
         }
       }
@@ -699,17 +707,21 @@ export const DOM_GEOM_RULES: EvalRule[] = [
         for (const s of chart.optionSummary.series) {
           if (s.type !== "line" && s.type !== "bar") continue;
           if (s.totalPoints > 0 && s.totalPoints !== expectedCatLen) {
+            const severeDrop = s.totalPoints < expectedCatLen;
             diags.push({
               ruleId: "echarts.axis-series-length-mismatch",
               source: "echarts",
               severity: "soft",
-              dimension: "data_completeness",
-              message: `Chart #${chart.index + 1} series "${s.name ?? s.index}" has ${s.totalPoints} points vs ${expectedCatLen} category axis labels.`,
+              dimension: "data_accuracy",
+              message: `图表 #${chart.index + 1} 序列 "${s.name ?? s.index}" 仅渲染 ${s.totalPoints} 个点，与类目轴 ${expectedCatLen} 项数量不匹配（数据严重残缺）`,
               evidence: {
                 chartIndex: chart.index,
                 seriesPoints: s.totalPoints,
                 categoryCount: expectedCatLen,
               },
+              effect: severeDrop
+                ? { capDimensions: { data_accuracy: 0 }, capOverall: 2 }
+                : { capDimensions: { data_accuracy: 1 }, capOverall: 3 },
             });
           }
         }
@@ -728,15 +740,15 @@ export const DOM_GEOM_RULES: EvalRule[] = [
       for (const chart of probe.charts) {
         const boxes = getChartTextBoxes(chart);
         if (boxes.length < 2) continue;
-        const pairs = detectTextOverlaps(boxes, 0.2);
+        const pairs = detectTextOverlaps(boxes, 0.28);
         if (pairs.length > 0) {
           diags.push({
             ruleId: "geom.chart-text-overlap",
             source: "geometry",
             severity: "soft",
-            dimension: "layout_coherence",
+            dimension: "visual_layout",
             visualTag: "overlap",
-            message: `Chart #${chart.index + 1} has ${pairs.length} overlapping text pair(s), e.g. "${pairs[0]!.a.text}" and "${pairs[0]!.b.text}".`,
+            message: `图表 #${chart.index + 1} 有 ${pairs.length} 处文字重叠（如 "${pairs[0]!.a.text}" 与 "${pairs[0]!.b.text}"）`,
             evidence: {
               chartIndex: chart.index,
               overlapCount: pairs.length,
@@ -746,7 +758,6 @@ export const DOM_GEOM_RULES: EvalRule[] = [
                 ratio: p.overlapRatio,
               })),
             },
-            effect: { escalateVlm: true },
           });
         }
       }
@@ -770,15 +781,14 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "geom.chart-text-clipped",
             source: "geometry",
             severity: "soft",
-            dimension: "layout_coherence",
+            dimension: "visual_layout",
             visualTag: "clipped",
-            message: `Chart #${chart.index + 1} has ${clipped.length} text element(s) clipped outside chart bounds (${Math.round(chart.width)}x${Math.round(chart.height)}), e.g. "${clipped[0]!.text}".`,
+            message: `图表 #${chart.index + 1} 有 ${clipped.length} 处文字被裁切出画布边界（如 "${clipped[0]!.text}"）`,
             evidence: {
               chartIndex: chart.index,
               clippedCount: clipped.length,
               sample: clipped.slice(0, 4).map((b) => b.text),
             },
-            effect: { escalateVlm: true },
           });
         }
       }
@@ -789,10 +799,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
   {
     id: "geom.dom-horizontal-overflow",
     source: "geometry",
-    description: "Detects DOM containers/tables overflowing horizontally past their visible viewport.",
+    description: "Detects DOM containers clipped horizontally (overflowX: hidden/clip) past their visible bounds; intentionally scrollable tables are excluded.",
     specRefs: ["UI-04"],
     evaluate: ({ probe }) => {
-      const severe = probe.horizontalOverflows.filter((o) => o.overflowPx >= 16);
+      const severe = probe.horizontalOverflows.filter((o) => o.overflowPx >= 24);
       if (severe.length === 0) return [];
       const worst = severe.sort((a, b) => b.overflowPx - a.overflowPx)[0]!;
       return [
@@ -800,11 +810,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "geom.dom-horizontal-overflow",
           source: "geometry",
           severity: "soft",
-          dimension: "layout_coherence",
+          dimension: "visual_layout",
           visualTag: "clipped",
-          message: `Horizontal overflow detected (${worst.tag} overflows by ${Math.round(worst.overflowPx)}px: scrollWidth=${worst.scrollWidth} vs clientWidth=${worst.clientWidth}).`,
+          message: `容器内容被水平硬裁切（${worst.tag} 超出 ${Math.round(worst.overflowPx)}px）`,
           evidence: { overflowCount: severe.length, worst },
-          effect: { escalateVlm: true },
         },
       ];
     },
@@ -824,14 +833,12 @@ export const DOM_GEOM_RULES: EvalRule[] = [
             ruleId: "geom.vertical-stacking-imbalance",
             source: "geometry",
             severity: "soft",
-            dimension: "layout_coherence",
+            dimension: "visual_layout",
             visualTag: "whitespace-imbalance",
-            message: `${m.peerCount} peer panels are stacked vertically using only ${Math.round(m.avgWidthRatio * 100)}% width (vertical stacking with excessive whitespace).`,
+            message: `${m.peerCount} 个同类面板纵向窄列堆叠（仅占 ${Math.round(m.avgWidthRatio * 100)}% 宽度，右侧大面积留白）`,
             evidence: { ...m },
             effect: {
-              capDimensions: { layout_coherence: 2 },
-              capOverall: 5,
-              escalateVlm: true,
+              capDimensions: { visual_layout: 1 },
             },
           },
         ];
@@ -852,8 +859,8 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "console.echarts-dev-warnings",
           source: "console",
           severity: "info",
-          dimension: "layout_coherence",
-          message: `ECharts emitted ${echartsWarns.length} runtime warning(s): ${echartsWarns[0]!.slice(0, 140)}`,
+          dimension: "visual_layout",
+          message: `ECharts 控制台产生 ${echartsWarns.length} 条告警：${echartsWarns[0]!.slice(0, 100)}`,
           evidence: { warnings: echartsWarns.slice(0, 3) },
         },
       ];
@@ -863,22 +870,89 @@ export const DOM_GEOM_RULES: EvalRule[] = [
   {
     id: "dom.empty-table-column",
     source: "dom",
-    description: "Detects table columns that render a header but 0 non-empty cells across all rows (often wrong binding path or broken i18n field path).",
+    description: "Detects table columns that render a header but 0 populated cells; distinguishes standard '-' placeholders from abnormal blank columns.",
     specRefs: ["I-05"],
     evaluate: ({ probe }) => {
       const cols = probe.tableStats.columns ?? [];
-      if (cols.length === 0 || probe.tableStats.dataRowCount < 2) return [];
-      const emptyCols = cols.filter((c) => c.header.trim().length > 0 && c.totalCells >= 2 && c.nonEmptyCount === 0);
+      if (cols.length === 0 || probe.tableStats.dataRowCount < 1) return [];
+      const emptyCols = cols.filter((c) => c.header.trim().length > 0 && c.totalCells >= 1 && c.nonEmptyCount === 0);
       if (emptyCols.length === 0) return [];
-      return [
-        {
+
+      // Distinguish truly blank columns (neither value nor standard '-' placeholder) vs columns using standard '-' placeholders
+      const blankCols = emptyCols.filter((c) => (c.blankCount ?? c.totalCells) > 0);
+      const placeholderOnlyCols = emptyCols.filter((c) => (c.blankCount ?? 0) === 0 && (c.placeholderCount ?? 0) > 0);
+      const diags: EvalDiagnostic[] = [];
+
+      if (blankCols.length > 0) {
+        const multiOrMajority = blankCols.length >= 2 || (cols.length >= 2 && blankCols.length / cols.length >= 0.4);
+        diags.push({
           ruleId: "dom.empty-table-column",
           source: "dom",
           severity: "soft",
-          dimension: "data_completeness",
-          message: `Table has ${emptyCols.length} completely empty column(s): ${emptyCols.map((c) => `"${c.header}"`).join(", ")} (0/${emptyCols[0]!.totalCells} populated cells).`,
-          evidence: { emptyCols },
-          effect: { capDimensions: { data_completeness: 1 }, capOverall: 5 },
+          dimension: "data_accuracy",
+          message: `表格有 ${blankCols.length} 列全为空白（${blankCols.map((c) => `"${c.header}"`).join("、")}，未渲染数据且未使用标准占位符 "-"）`,
+          evidence: { emptyCols: blankCols },
+          effect: multiOrMajority
+            ? { capDimensions: { data_accuracy: 0 }, capOverall: 1 }
+            : { capDimensions: { data_accuracy: 1 }, capOverall: 3 },
+        });
+      }
+      if (placeholderOnlyCols.length > 0) {
+        diags.push({
+          ruleId: "dom.empty-table-column",
+          source: "dom",
+          severity: "info",
+          dimension: "data_accuracy",
+          message: `表格有 ${placeholderOnlyCols.length} 列全部显示占位符 "-"（${placeholderOnlyCols.map((c) => `"${c.header}"`).join("、")}，请核实源数据是否存在对应字段）`,
+          evidence: { placeholderOnlyCols },
+        });
+      }
+      return diags;
+    },
+  },
+
+  {
+    id: "geom.excessive-card-proliferation",
+    source: "geometry",
+    description: "Detects excessive Card proliferation (>= 12 cards) where list/tabular data is mistakenly rendered as dozens of cards instead of a Table/List.",
+    evaluate: ({ probe }) => {
+      const count = probe.layoutAnomalies?.cardCount ?? 0;
+      if (count < 12) return [];
+      const isSevere = count >= 15;
+      return [
+        {
+          ruleId: "geom.excessive-card-proliferation",
+          source: "geometry",
+          severity: "soft",
+          dimension: "intent_fulfillment",
+          visualTag: "crowded",
+          message: `页面堆砌了 ${count} 张卡片（明细列表过度使用 Card 平铺，难以扫读，应改用 Table 或分页列表）`,
+          evidence: { cardCount: count },
+          effect: isSevere
+            ? { capDimensions: { intent_fulfillment: 0, visual_layout: 0 }, capOverall: 3 }
+            : { capDimensions: { intent_fulfillment: 1, visual_layout: 1 }, capOverall: 5 },
+        },
+      ];
+    },
+  },
+
+  {
+    id: "geom.value-unit-line-break",
+    source: "geometry",
+    description: "Detects numeric values and their units splitting onto separate lines (e.g. '1,250' on line 1 and 'Mbps' wrapped to line 2).",
+    evaluate: ({ probe }) => {
+      const splits = probe.layoutAnomalies?.splitValueUnits ?? [];
+      if (splits.length === 0) return [];
+      return [
+        {
+          ruleId: "geom.value-unit-line-break",
+          source: "geometry",
+          severity: "soft",
+          dimension: "visual_layout",
+          visualTag: "weak-hierarchy",
+          message: `数值与单位错行换行（共 ${splits.length} 处，如 "${splits[0]!.valuePart}" 与 "${splits[0]!.unitPart}" 分处两行）`,
+          evidence: { samples: splits.slice(0, 5) },
+          effect: { capDimensions: { visual_layout: 1 }, capOverall: 7 },
         },
       ];
     },
@@ -887,21 +961,19 @@ export const DOM_GEOM_RULES: EvalRule[] = [
   {
     id: "geom.low-contrast",
     source: "geometry",
-    description: "Detects text elements whose foreground/background contrast ratio is below WCAG AA readability threshold (<3.0).",
+    description: "Detects primary text elements whose foreground/background contrast ratio is severely low (<2.5:1).",
     specRefs: ["UI-04"],
     evaluate: ({ probe }) => {
-      const low = (probe.lowContrastSamples ?? []).filter((s) => s.contrastRatio < 3.0);
+      const low = (probe.lowContrastSamples ?? []).filter((s) => s.contrastRatio < 2.5);
       if (low.length === 0) return [];
       return [
         {
           ruleId: "geom.low-contrast",
           source: "geometry",
-          severity: "soft",
-          dimension: "layout_coherence",
-          visualTag: "weak-hierarchy",
-          message: `${low.length} text element(s) have unreadable contrast (<3.0:1), e.g. "${low[0]!.text.slice(0, 30)}" (${low[0]!.contrastRatio}:1).`,
+          severity: "info",
+          dimension: "visual_layout",
+          message: `${low.length} 处正文对比度偏低（<2.5:1，如 "${low[0]!.text.slice(0, 20)}"）`,
           evidence: { samples: low.slice(0, 4) },
-          effect: { escalateVlm: true },
         },
       ];
     },
@@ -919,11 +991,34 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "geom.table-column-squished",
           source: "geometry",
           severity: "soft",
-          dimension: "layout_coherence",
+          dimension: "visual_layout",
           visualTag: "crowded",
-          message: `Table column(s) squished into narrow vertical strips: ${squished.map((c) => `"${c.header}" (${Math.round(c.widthPx)}px)`).join(", ")}.`,
+          message: `表格列被挤压成竖排窄条：${squished.map((c) => `"${c.header}"(${Math.round(c.widthPx)}px)`).join("、")}`,
           evidence: { squished },
-          effect: { escalateVlm: true },
+          effect: { capDimensions: { visual_layout: 0 }, capOverall: 6 },
+        },
+      ];
+    },
+  },
+
+  {
+    id: "geom.table-squeezed-side-by-side",
+    source: "geometry",
+    description: "Detects multi-column tables (>=4 cols) squeezed horizontally side-by-side with other high-density panels instead of taking full row width.",
+    evaluate: ({ probe }) => {
+      const squeezed = probe.layoutAnomalies?.squeezedSideBySideTables ?? [];
+      if (squeezed.length === 0) return [];
+      const first = squeezed[0]!;
+      return [
+        {
+          ruleId: "geom.table-squeezed-side-by-side",
+          source: "geometry",
+          severity: "soft",
+          dimension: "visual_layout",
+          visualTag: "crowded",
+          message: `多列表格（${first.columnCount}列）与其他 ${first.siblingCount - 1} 个高密度面板横向并排挤压，表格宽度被压至 ${first.widthPx}px（总宽 ${first.rootWidthPx}px），应改为纵向独占整行排布`,
+          evidence: { squeezed },
+          effect: { capDimensions: { visual_layout: 0 }, capOverall: 6 },
         },
       ];
     },
@@ -938,19 +1033,17 @@ export const DOM_GEOM_RULES: EvalRule[] = [
       const a = probe.layoutAnomalies;
       if (!a) return [];
       const issues: string[] = [];
-      if (a.orphanGridRows > 0) issues.push(`${a.orphanGridRows} orphan grid row(s) leaving trailing whitespace`);
-      if (a.maxSiblingHeightRatio >= 3.2) issues.push(`sibling column height ratio ${a.maxSiblingHeightRatio.toFixed(1)}x`);
+      if (a.orphanGridRows > 0) issues.push(`${a.orphanGridRows} 处网格尾行孤立卡片`);
+      if (a.maxSiblingHeightRatio >= 3.2) issues.push(`并排栏高度比 ${a.maxSiblingHeightRatio.toFixed(1)}x`);
       if (issues.length === 0) return [];
       return [
         {
           ruleId: "geom.orphan-or-asymmetric-layout",
           source: "geometry",
-          severity: "soft",
-          dimension: "layout_coherence",
-          visualTag: "whitespace-imbalance",
-          message: `Asymmetric layout imbalance detected: ${issues.join("; ")}.`,
+          severity: "info",
+          dimension: "visual_layout",
+          message: `布局不对称提示：${issues.join("；")}`,
           evidence: { orphanGridRows: a.orphanGridRows, maxSiblingHeightRatio: a.maxSiblingHeightRatio },
-          effect: { escalateVlm: true },
         },
       ];
     },
@@ -968,10 +1061,9 @@ export const DOM_GEOM_RULES: EvalRule[] = [
         {
           ruleId: "geom.truncated-without-tooltip",
           source: "geometry",
-          severity: "soft",
-          dimension: "layout_coherence",
-          visualTag: "clipped",
-          message: `${bad.length} text element(s) are truncated without tooltip/title attribute, e.g. "${bad[0]!.text.slice(0, 35)}".`,
+          severity: "info",
+          dimension: "visual_layout",
+          message: `${bad.length} 处文本省略截断且未提供 tooltip（如 "${bad[0]!.text.slice(0, 30)}"）`,
           evidence: { samples: bad.slice(0, 4) },
         },
       ];
@@ -990,12 +1082,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
         {
           ruleId: "geom.overloaded-card",
           source: "geometry",
-          severity: "soft",
-          dimension: "layout_coherence",
-          visualTag: "crowded",
-          message: `${counts.length} card(s) overloaded with too many fields (max ${Math.max(...counts)} fields in a single card).`,
+          severity: "info",
+          dimension: "visual_layout",
+          message: `${counts.length} 张卡片塞入字段过多（单卡最多 ${Math.max(...counts)} 项）`,
           evidence: { overloadedCardFieldCounts: counts },
-          effect: { escalateVlm: true },
         },
       ];
     },
@@ -1018,9 +1108,9 @@ export const DOM_GEOM_RULES: EvalRule[] = [
         {
           ruleId: "geom.numeric-alignment-inconsistent",
           source: "geometry",
-          severity: "soft",
-          dimension: "layout_coherence",
-          message: `Numeric table columns use inconsistent text alignments (${[...aligns].join(", ")}), hindering vertical scanability.`,
+          severity: "info",
+          dimension: "visual_layout",
+          message: `数值列对齐方式不一致（${[...aligns].join(", ")}）`,
           evidence: { aligns: [...aligns], columns: numericCols.map((c) => ({ header: c.header, textAligns: c.textAligns })) },
         },
       ];
@@ -1035,19 +1125,19 @@ export const DOM_GEOM_RULES: EvalRule[] = [
       const a = probe.layoutAnomalies;
       if (!a) return [];
       const issues: string[] = [];
-      if (a.emptyCardShellCount > 0) issues.push(`${a.emptyCardShellCount} empty card shell(s)`);
-      if (a.duplicateBlockTexts.length > 0) issues.push(`duplicated block(s): "${a.duplicateBlockTexts[0]!.slice(0, 40)}"`);
+      if (a.emptyCardShellCount > 0) issues.push(`${a.emptyCardShellCount} 个空卡片壳`);
+      if (a.duplicateBlockTexts.length > 0) issues.push(`重复内容块（"${a.duplicateBlockTexts[0]!.slice(0, 30)}"）`);
       if (issues.length === 0) return [];
       return [
         {
           ruleId: "geom.ghost-or-duplicate-block",
           source: "geometry",
           severity: "soft",
-          dimension: "layout_coherence",
+          dimension: "intent_fulfillment",
           visualTag: "whitespace-imbalance",
-          message: `Layout anomaly detected: ${issues.join("; ")}.`,
+          message: `异常布局块：${issues.join("；")}`,
           evidence: { emptyCardShellCount: a.emptyCardShellCount, duplicateBlockTexts: a.duplicateBlockTexts.slice(0, 3) },
-          effect: { escalateVlm: true },
+          effect: { capDimensions: { intent_fulfillment: 1, visual_layout: 0 }, capOverall: 4 },
         },
       ];
     },
@@ -1066,10 +1156,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "boundary.unregistered-or-fake-action",
           source: "boundary",
           severity: "hard",
-          dimension: "component_fit",
-          message: `Unregistered component or raw markup fragment leaked into UI: ${frags.slice(0, 3).join(", ")}.`,
+          dimension: "intent_fulfillment",
+          message: `页面泄露未注册组件或原始模板片段：${frags.slice(0, 3).join(", ")}`,
           evidence: { fragments: frags.slice(0, 5) },
-          effect: { shortCircuit: "fidelity-hard", capDimensions: { component_fit: 0 }, capOverall: 3 },
+          effect: { shortCircuit: "fidelity-hard", capDimensions: { intent_fulfillment: 0 }, capOverall: 2 },
         });
       }
       const allowed = new Set((ctx.registeredActions ?? []).map((a) => a.replace(/\s+/g, "").toLowerCase()));
@@ -1084,10 +1174,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "boundary.unregistered-or-fake-action",
           source: "boundary",
           severity: "soft",
-          dimension: "component_fit",
-          message: `Unregistered write-action button(s) rendered without callback authorization: ${fakeWrites.join(", ")}.`,
+          dimension: "intent_fulfillment",
+          message: `生成了未授权写操作按钮（无真实回调）：${fakeWrites.join("、")}`,
           evidence: { fakeWrites, registeredActions: ctx.registeredActions ?? [] },
-          effect: { capDimensions: { component_fit: 1 }, capOverall: 4 },
+          effect: { capDimensions: { intent_fulfillment: 1 }, capOverall: 4 },
         });
       }
       return diags;
@@ -1108,14 +1198,14 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "geom.dom-text-overlap",
           source: "geometry",
           severity: "soft",
-          dimension: "layout_coherence",
+          dimension: "visual_layout",
           visualTag: "overlap",
-          message: `DOM layout has ${pairs.length} overlapping text block(s), e.g. "${pairs[0]!.a.text.slice(0, 30)}" and "${pairs[0]!.b.text.slice(0, 30)}".`,
+          message: `页面有 ${pairs.length} 处 DOM 文本块重叠（如 "${pairs[0]!.a.text.slice(0, 24)}" 与 "${pairs[0]!.b.text.slice(0, 24)}"）`,
           evidence: {
             overlapCount: pairs.length,
             sample: pairs.slice(0, 3).map((p) => ({ a: p.a.text, b: p.b.text, ratio: p.overlapRatio })),
           },
-          effect: { escalateVlm: true },
+          effect: { capDimensions: { visual_layout: 1 } },
         },
       ];
     },
@@ -1133,11 +1223,10 @@ export const DOM_GEOM_RULES: EvalRule[] = [
           ruleId: "geom.flat-typography",
           source: "geometry",
           severity: "soft",
-          dimension: "layout_coherence",
+          dimension: "visual_layout",
           visualTag: "weak-hierarchy",
-          message: "Rendered UI has completely flat typography with uniform font size, no bold emphasis, and no structured cards/tables/charts.",
+          message: "页面退化为无层次纯文本墙（字号统一、无加粗且无卡片/表格/图表结构）",
           evidence: { flatTypography: true },
-          effect: { escalateVlm: true },
         },
       ];
     },
